@@ -7,10 +7,10 @@ from scripts.run_ui_tests import accepted
 
 def outcome(action):
     class Example(unittest.TestCase):
-        def runTest(self):
+        def test_outcome(self):
             action(self)
 
-    suite = unittest.TestSuite([Example()])
+    suite = unittest.TestSuite([Example('test_outcome')])
     return unittest.TextTestRunner(stream=io.StringIO()).run(suite)
 
 
