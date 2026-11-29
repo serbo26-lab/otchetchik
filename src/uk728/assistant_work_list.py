@@ -170,6 +170,9 @@ def _source_snapshot(path: Path, house_source_id: str, year: int):
         ) from exc
     if not records:
         raise WorkListImportError("Перечень работ за выбранный год пуст.")
+    identifiers = [str(item["id"] or "").strip() for item in records]
+    if any(not key for key in identifiers) or len(set(identifiers)) != len(identifiers):
+        raise WorkListImportError("В перечне работ отсутствуют уникальные идентификаторы строк.")
     raw = json.dumps(
         {"list": work_list, "items": records}, ensure_ascii=False,
         sort_keys=True, separators=(",", ":"), default=str,
@@ -286,14 +289,18 @@ def _requested_rows(preview, selections):
 
 def _verify_source(preview):
     # A source may change while the user is reviewing the preview.
-    list_id, _, digest, _ = _source_snapshot(
+    list_id, period, digest, records = _source_snapshot(
         preview.source_path, preview.house_source_id, preview.year
     )
-    if str(list_id) != preview.work_list_id or digest != preview.source_digest:
+    if str(list_id) != preview.work_list_id or digest != preview.source_digest or period != preview.period:
         raise WorkListImportError(
             "Перечень в Ассистенте изменён после предварительного просмотра. "
             "Откройте импорт заново."
         )
+    flags = {item.item_id: item.already_imported for item in preview.items}
+    current = tuple(_candidate(item, flags.get(str(item["id"]), False)) for item in records)
+    if current != preview.items:
+        raise WorkListImportError("Данные предпросмотра не соответствуют перечню Ассистента.")
 
 
 def _verify_target(conn, preview):
@@ -410,7 +417,7 @@ def apply_selected(preview: Preview, selections: dict[str, tuple[str, str]]) -> 
         raise WorkListImportError("Невозможно создать защитную копию базы Отчётчика.")
 
     _verify_source(preview)
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         _verify_target(conn, preview)
         added_content, added_repair = _write_selected_rows(conn, preview, selected)
