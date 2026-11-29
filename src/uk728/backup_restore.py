@@ -151,6 +151,15 @@ def pending_restore() -> dict | None:
     if not isinstance(record, dict):
         raise ValueError("Неверный формат заявки на восстановление.")
     _pending_file(record)
+    checksum = record.get("sha256")
+    if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+        raise ValueError("Неверная контрольная сумма заявки на восстановление.")
+    summary = record.get("summary", {})
+    if not isinstance(summary, dict):
+        raise ValueError("Неверный формат сведений заявки на восстановление.")
+    digest = summary.get("logical_digest")
+    if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise ValueError("Неверная контрольная сумма данных заявки на восстановление.")
     return record
 
 
