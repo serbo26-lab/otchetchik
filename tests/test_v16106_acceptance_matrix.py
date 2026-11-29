@@ -136,8 +136,9 @@ class BulkMatrixTests(unittest.TestCase):
             amount("0", "Учебное поле", strictly_positive=True)
         work = self.new_work("Содержание", "months")
         for months in ("0", "13", "1.5", "-1", ""):
+            raw = self.inputs(work, mode="monthly", rate="1", months=months)
             with self.subTest(months=months), self.assertRaises(ValueError):
-                validate_inputs(self.inputs(work, mode="monthly", rate="1", months=months))
+                validate_inputs(raw)
         for months in (1, 12):
             self.assertEqual(validate_inputs(self.inputs(
                 work, mode="monthly", rate="1", months=months))["months"], months)
@@ -178,8 +179,9 @@ class ImageBoundaryTests(unittest.TestCase):
         for crop in ([0, 0, 0, 1], [-.1, 0, 1, 1], [0, 0, 1.1, 1], [0, 1], None):
             with self.subTest(crop=crop), self.assertRaises(ValueError):
                 normalize_image_settings({"crop": crop}, kind="signature")
+        content = sample_png()
         with self.assertRaises(ValueError):
-            prepare_act_image(sample_png(), {"crop": [0, 0, .05, .05]}, kind="signature")
+            prepare_act_image(content, {"crop": [0, 0, .05, .05]}, kind="signature")
 
     def test_corrupt_and_oversize_image_bytes_rejected(self):
         for value in (b"", b"fake", b"\x89PNG\r\n\x1a\n", b"x" * (5 * 1024 * 1024 + 1)):
