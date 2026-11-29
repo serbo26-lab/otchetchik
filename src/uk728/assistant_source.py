@@ -16,6 +16,7 @@ from decimal import Decimal, InvalidOperation
 import base64
 import hashlib
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import sqlite3
@@ -111,7 +112,7 @@ def _decimal(value: object, *, house_id: str) -> float | None:
         raise AssistantSourceError(
             f"В базе Ассистента у дома {house_id} некорректная площадь: {value!r}."
         ) from None
-    if not number.is_finite() or number < 0:
+    if not number.is_finite() or number < 0 or not isfinite(float(number)):
         raise AssistantSourceError(
             f"В базе Ассистента у дома {house_id} некорректная площадь: {value!r}."
         )
@@ -161,6 +162,8 @@ def _house_areas(house, key):
         area = a
     else:
         area = None
+    if area is not None and not isfinite(area):
+        raise AssistantSourceError(f"В базе Ассистента у дома {key} сумма площадей превышает допустимый диапазон.")
     return a, b, area
 
 
