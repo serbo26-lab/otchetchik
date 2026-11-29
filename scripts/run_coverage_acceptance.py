@@ -43,17 +43,7 @@ def function_inventory(report):
     return inventory
 
 
-def main():
-    OUTPUT.mkdir(exist_ok=True)
-    env = os.environ.copy()
-    env["QT_QPA_PLATFORM"] = "offscreen"
-    env["COVERAGE_FILE"] = str(OUTPUT / ".coverage")
-    if command("-m", "coverage", "erase", env=env):
-        return 1
-    modules = sorted((ROOT / "tests").glob("test_*.py"))
-    if not modules:
-        print("No test modules discovered.", flush=True)
-        return 1
+def run_modules(modules, env):
     failures = []
     for module in modules:
         print(f"=== Coverage regression: {module.name} ===", flush=True)
@@ -62,14 +52,22 @@ def main():
                      "--pattern", module.name, "--timeout", "180", env=env)
         if rc:
             failures.append(module.name)
-    if command("-m", "coverage", "combine", str(OUTPUT), env=env):
-        return 1
-    if command("-m", "coverage", "xml", "-o", str(OUTPUT / "coverage.xml"), env=env):
-        return 1
-    report_path = OUTPUT / "coverage.json"
-    if command("-m", "coverage", "json", "-o", str(report_path), env=env):
-        return 1
-    report = json.loads(report_path.read_text(encoding="utf-8"))
+    return failures
+
+
+def read_coverage(env):
+    commands = (
+        ("combine", str(OUTPUT)),
+        ("xml", "-o", str(OUTPUT / "coverage.xml")),
+        ("json", "-o", str(OUTPUT / "coverage.json")),
+    )
+    for args in commands:
+        if command("-m", "coverage", *args, env=env):
+            return None
+    return json.loads((OUTPUT / "coverage.json").read_text(encoding="utf-8"))
+
+
+def write_summary(report, modules, failures, env):
     inventory = function_inventory(report)
     result = {"modules": len(modules), "failed_modules": failures,
               "totals": report["totals"], "functions": inventory}
@@ -84,6 +82,25 @@ def main():
     print(f"Line coverage: {report['totals']['percent_statements_covered']:.2f}%", flush=True)
     print(f"Branch coverage: {report['totals']['percent_branches_covered']:.2f}%", flush=True)
     return int(bool(failures))
+
+
+
+def main():
+    OUTPUT.mkdir(exist_ok=True)
+    env = os.environ.copy()
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["COVERAGE_FILE"] = str(OUTPUT / ".coverage")
+    if command("-m", "coverage", "erase", env=env):
+        return 1
+    modules = sorted((ROOT / "tests").glob("test_*.py"))
+    if not modules:
+        print("No test modules discovered.", flush=True)
+        return 1
+    failures = run_modules(modules, env)
+    report = read_coverage(env)
+    if report is None:
+        return 1
+    return write_summary(report, modules, failures, env)
 
 
 if __name__ == "__main__":
