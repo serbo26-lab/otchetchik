@@ -31,11 +31,17 @@ def db_path() -> Path:
 def safe_filename(value: str, fallback: str = "file", max_len: int = 80) -> str:
     value = (value or "").strip()
     value = re.sub(r"[\\/:*?\"<>|]+", "_", value)
+    value = re.sub(r"[\x00-\x1f]", "_", value)
     value = re.sub(r"\s+", " ", value).strip(" .")
     if not value:
         value = fallback
     value = value[:max_len].strip(" .")
-    return value or fallback
+    value = value or fallback
+    # Windows reserves these device names even when followed by an extension.
+    if re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]",
+                    value.split(".", 1)[0].rstrip(), re.IGNORECASE):
+        value = ("_" + value)[:max_len].rstrip(" .")
+    return value
 
 
 def export_dir(company_name: str, year: int | str, house_address: str) -> Path:
