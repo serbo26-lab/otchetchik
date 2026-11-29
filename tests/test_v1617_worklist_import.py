@@ -1,6 +1,8 @@
 """Work-list transfer tests: synthetic data only, never production SQLite."""
 from __future__ import annotations
 
+from dataclasses import replace
+from decimal import Decimal
 import hashlib
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -114,6 +116,22 @@ class WorkListTransferTests(unittest.TestCase):
         self.assertEqual(str(first.plan_cost), "3000.00")
         self.assertEqual(preview.items[2].unit, "")
         self.assertTrue(preview.items[3].problem)
+        self.assertFalse(self._backups())
+
+    def test_tampered_preview_amount_cannot_be_imported(self):
+        preview = read_preview(self.report_id)
+        altered = replace(preview.items[0], plan_cost=Decimal("999999"))
+        tampered = replace(preview, items=(altered, *preview.items[1:]))
+        with self.assertRaisesRegex(WorkListImportError, "предпросмотра"):
+            apply_selected(tampered, {"item-content": (CONTENT, "м²")})
+        self.assertFalse(self._backups())
+        self.assertFalse(db.rows("SELECT id FROM report_content_items WHERE report_id=?", (self.report_id,)))
+
+    def test_blank_source_identifier_blocks_import(self):
+        with sqlite3.connect(self.source) as conn:
+            conn.execute("UPDATE work_list_items SET id='' WHERE id='item-content'")
+        with self.assertRaisesRegex(WorkListImportError, "идентификаторы"):
+            read_preview(self.report_id)
         self.assertFalse(self._backups())
 
     def test_explicit_sections_never_invent_performed_work(self):
