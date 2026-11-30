@@ -99,6 +99,25 @@ def _report_digest(conn: sqlite3.Connection, report_id: int) -> tuple[str, sqlit
     return signature, row
 
 
+def _validate_source_schema(conn):
+    for table, required in (
+        ("work_lists", {"id", "house_id", "base_year", "start_year",
+                        "start_month", "end_year", "end_month", "status"}),
+        ("work_list_items", {"id", "work_list_id", "position",
+                             "work_name", "work_code", "price", "volume",
+                             "quantity", "cost", "unit_name"}),
+    ):
+        found = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (table,),
+        ).fetchone()
+        if not found:
+            raise WorkListImportError("В базе Ассистента нет перечней работ нужного формата.")
+        columns = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table})")}
+        if required - columns:
+            raise WorkListImportError("Формат перечней Ассистента несовместим с Отчётчиком.")
+
+
 def _source_snapshot(path: Path, house_source_id: str, year: int):
     path = path.expanduser().absolute()
     if not path.is_file():
@@ -112,22 +131,7 @@ def _source_snapshot(path: Path, house_source_id: str, year: int):
             conn.execute("PRAGMA query_only=ON")
             conn.execute("PRAGMA busy_timeout=8000")
             conn.execute("BEGIN")
-            for table, required in (
-                ("work_lists", {"id", "house_id", "base_year", "start_year",
-                                "start_month", "end_year", "end_month", "status"}),
-                ("work_list_items", {"id", "work_list_id", "position",
-                                     "work_name", "work_code", "price", "volume",
-                                     "quantity", "cost", "unit_name"}),
-            ):
-                found = conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                    (table,),
-                ).fetchone()
-                if not found:
-                    raise WorkListImportError("В базе Ассистента нет перечней работ нужного формата.")
-                columns = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table})")}
-                if required - columns:
-                    raise WorkListImportError("Формат перечней Ассистента несовместим с Отчётчиком.")
+            _validate_source_schema(conn)
             lists = conn.execute(
                 "SELECT id,base_year,start_year,start_month,end_year,end_month,status "
                 "FROM work_lists WHERE house_id=? AND base_year=?",
