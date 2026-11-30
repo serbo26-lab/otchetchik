@@ -1,5 +1,6 @@
 """Choose optional report signatories without asserting a legal signature."""
 from contextlib import closing
+import sqlite3
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QLabel, QLineEdit, QListWidget,
@@ -92,7 +93,7 @@ class ReportSigningDialog(QDialog):
                 self.list.addItem(item)
             self.status.setText("Доступные лица на указанную дату: " + str(len(people)) +
                                 ". Сохранение заменяет прежний снимок, отмена сохраняет его.")
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, sqlite3.Error) as exc:
             self.status.setText(str(exc))
         self._update_save()
 
