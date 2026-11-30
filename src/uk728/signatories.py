@@ -65,20 +65,26 @@ def list_signatories(*, company_id: int | None = None,
     result = db.named_rows(
         f"SELECT * FROM signatories WHERE {field}=? ORDER BY id", (ident,)
     )
-    items = []
-    for row in result:
-        data = json.loads(row["data_json"])
-        items.append({
-            "id": row["id"],
-            "company_id": row["company_id"],
-            "house_id": row["house_id"],
-            "assistant_source_id": row["assistant_source_id"],
-            **{key: str(data.get(key) or "") for key in PERSON_FIELDS},
-        })
-    return items
+    return [_person_record(row) for row in result]
 
 
-def _validate_existing_signatory(conn, existing_id, company_id, house_id):
+def _person_record(row):
+    data = json.loads(row["data_json"])
+    return {
+        "id": row["id"],
+        "company_id": row["company_id"],
+        "house_id": row["house_id"],
+        "assistant_source_id": row["assistant_source_id"],
+        **{key: str(data.get(key) or "") for key in PERSON_FIELDS},
+    }
+
+
+def _require_person_snapshot(row, expected):
+    if expected is not None and _person_record(row) != expected:
+        raise ValueError("Реквизиты подписанта изменились после открытия. Обновите список.")
+
+
+def _validate_existing_signatory(conn, existing_id, company_id, house_id, expected):
     if existing_id is not None:
         row = conn.execute(
             "SELECT * FROM signatories WHERE id=?", (existing_id,)
@@ -87,6 +93,7 @@ def _validate_existing_signatory(conn, existing_id, company_id, house_id):
             raise ValueError("Исходного подписанта Ассистента нельзя изменять здесь.")
         if row["company_id"] != company_id or row["house_id"] != house_id:
             raise ValueError("Подписант относится к другому дому или УО.")
+        _require_person_snapshot(row, expected)
 
 
 def _reject_duplicate_signatory(conn, existing_id, company_id, house_id, data):
@@ -108,13 +115,13 @@ def _reject_duplicate_signatory(conn, existing_id, company_id, house_id, data):
 
 def save_local_signatory(values: dict, *, company_id: int | None = None,
                          house_id: int | None = None,
-                         existing_id: int | None = None) -> int:
+                         existing_id: int | None = None, expected=None) -> int:
     if (company_id is None) == (house_id is None):
         raise ValueError("Подписант должен относиться к одной УО или одному дому.")
     data = _normalize(values, organization=company_id is not None)
     with closing(db.connect()) as conn, conn:
         conn.execute(db.BEGIN_IMMEDIATE_SQL)
-        _validate_existing_signatory(conn, existing_id, company_id, house_id)
+        _validate_existing_signatory(conn, existing_id, company_id, house_id, expected)
         _reject_duplicate_signatory(conn, existing_id, company_id, house_id, data)
         payload = json.dumps(data, ensure_ascii=False)
         if existing_id is not None:
@@ -145,15 +152,16 @@ def _deletion_snapshot(conn, record_id, company_id, house_id):
 
 
 def delete_local_signatory(record_id: int, *, company_id: int | None = None,
-                           house_id: int | None = None) -> None:
+                           house_id: int | None = None, expected=None) -> None:
     with closing(db.connect()) as conn:
         conn.execute("BEGIN")
-        expected = _deletion_snapshot(conn, record_id, company_id, house_id)
+        original = _deletion_snapshot(conn, record_id, company_id, house_id)
+        _require_person_snapshot(original[0], expected)
     if make_backup("before_delete_signatory") is None:
         raise RuntimeError("Не удалось создать резервную копию.")
     with closing(db.connect()) as conn, conn:
         conn.execute(db.BEGIN_IMMEDIATE_SQL)
-        if _deletion_snapshot(conn, record_id, company_id, house_id) != expected:
+        if _deletion_snapshot(conn, record_id, company_id, house_id) != original:
             raise ValueError("Подписант или изображение изменились. Повторите удаление.")
         conn.execute("DELETE FROM signatories WHERE id=?", (record_id,))
 
@@ -562,7 +570,7 @@ class SignatoryListDialog(QDialog):
             record, organization=self.organization,
             readonly=readonly, parent=self,
             persist=None if readonly else lambda values: save_local_signatory(
-                values, existing_id=record["id"], **self._owner()
+                values, existing_id=record["id"], expected=record, **self._owner()
             ),
         )
         if editor.exec() == QDialog.DialogCode.Accepted and not readonly:
@@ -580,7 +588,7 @@ class SignatoryListDialog(QDialog):
         ) != QMessageBox.StandardButton.Yes:
             return
         try:
-            delete_local_signatory(record["id"], **self._owner())
+            delete_local_signatory(record["id"], expected=record, **self._owner())
         except (sqlite3.DatabaseError, ValueError, OSError, RuntimeError) as exc:
             QMessageBox.warning(self, DELETE_ERROR_TITLE, str(exc))
             return
