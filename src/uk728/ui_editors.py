@@ -416,7 +416,12 @@ class CopyPasteTable(QTableWidget):
                 break
             if self.isColumnHidden(col) or col in self.protected_columns:
                 continue
-            self.setItem(row, col, QTableWidgetItem(value))
+            item = self.item(row, col)
+            if item is None:
+                self.setItem(row, col, QTableWidgetItem(value))
+            elif item.flags() & Qt.ItemIsEditable:
+                # Preserve identity, custom metadata, flags and cell formatting.
+                item.setText(value)
 
     def focus_cell(self, row, column):
         self.setCurrentCell(row, column)
