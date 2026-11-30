@@ -10,7 +10,7 @@ from math import isfinite
 from typing import Any
 
 from .report_signing import verify_snapshot
-from .utils import finite_total
+from .utils import finite_total, validate_claim_counts
 
 CONTENT_SECTION = "Содержание"
 REPAIR_SECTION = "Текущий ремонт"
@@ -31,7 +31,7 @@ def _date(value: Any) -> date | None:
 def _number(value: Any) -> float:
     try:
         return float(value or 0)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return 0.0
 
 
@@ -244,6 +244,10 @@ def inspect_report(bundle: dict[str, Any]) -> dict[str, Any]:
     year, start = _check_period(report, errors, warnings)
     _check_previous(bundle, report, start, warnings)
     _check_numbers(bundle, report, house, errors)
+    try:
+        validate_claim_counts(bundle.get("claims") or {})
+    except ValueError as exc:
+        errors.append(str(exc))
     _check_totals(bundle, errors)
     counts = _check_sections(bundle, errors, warnings)
     _check_imported_work(bundle, warnings)
