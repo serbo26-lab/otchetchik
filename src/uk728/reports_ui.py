@@ -19,6 +19,7 @@ from .paths import make_backup
 from .utils import finite_total, full_year_period, iso_date, money, to_float
 from .ui_shell import ActionFlowLayout
 from .report_storage import sync_report_rows
+from .template_storage import template_item_cost
 from .report_signing_dialog import ReportSigningDialog
 from .report_review import inspect_report, review_text, bundle_fingerprint
 from .ui_components import ContentCard, action_panel, table_card_with_selection, fit_table_columns
@@ -1331,7 +1332,7 @@ class ReportsTab(BaseTab):
         return target_table
 
     def _apply_template_items(self, tid, target_section, template_section):
-        added = 0
+        prepared = []
         skipped = 0
         target_table = self._template_target_table(target_section)
         known_ids = {target_table.value(row, 1)
@@ -1348,14 +1349,15 @@ class ReportsTab(BaseTab):
             if (work_key and work_key in known_ids) or (name_key and name_key in known_names):
                 skipped += 1
                 continue
-            cost = to_float(it["unit_price"]) * to_float(it["plan_qty"])
+            cost = template_item_cost(it)
             if work_key:
                 known_ids.add(work_key)
             if name_key:
                 known_names.add(name_key)
-            self._append_template_item(target_section, it, cost)
-            added += 1
-        return added, skipped
+            prepared.append((it, cost))
+        for item, cost in prepared:
+            self._append_template_item(target_section, item, cost)
+        return len(prepared), skipped
 
     def apply_template(self, target_section: str, combo: QComboBox):
         if not self.current_id:
@@ -1381,7 +1383,11 @@ class ReportsTab(BaseTab):
             return
         table = self._template_target_table(target_section)
         first = table.rowCount()
-        added, skipped = self._apply_template_items(tid, target_section, template_section)
+        try:
+            added, skipped = self._apply_template_items(tid, target_section, template_section)
+        except (ValueError, sqlite3.Error) as exc:
+            QMessageBox.warning(self, "Шаблон не применен", str(exc))
+            return
         if added:
             table.focus_cell(first, 2)
         self.msg(f"Шаблон применен. Раздел: {target_section}. Добавлено: {added}. Пропущено: {skipped}")
