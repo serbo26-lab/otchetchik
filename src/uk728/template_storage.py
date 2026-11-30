@@ -1,6 +1,8 @@
 """Persist a template and its composition without replacing unchanged rows."""
 from __future__ import annotations
 
+from math import isfinite
+
 ITEM_FIELDS = ("work_item_id", "name", "unit", "unit_price", "plan_qty", "position")
 
 
@@ -20,6 +22,19 @@ def read_template_snapshot(conn, template_id):
     return dict(header), items
 
 
+def template_item_cost(item):
+    """Validate both operands and their product before changing any data."""
+    try:
+        price = float(item["unit_price"] or 0)
+        quantity = float(item["plan_qty"] or 0)
+    except (ValueError, TypeError, OverflowError):
+        raise ValueError("Шаблон содержит некорректное число.") from None
+    cost = price * quantity
+    if not all(isfinite(value) for value in (price, quantity, cost)):
+        raise ValueError("Шаблон содержит некорректное число или переполнение расчета.")
+    return cost
+
+
 def _prepare_rows(rows, existing):
     kept = set()
     prepared = []
@@ -35,6 +50,7 @@ def _prepare_rows(rows, existing):
                 raise ValueError("Состав шаблона изменился. Откройте шаблон заново.")
             kept.add(row_id)
         fields = {key: payload[key] for key in ITEM_FIELDS if key != "position"}
+        template_item_cost(fields)
         fields["position"] = index + 1
         prepared.append((index, row_id, fields))
     return kept, prepared
