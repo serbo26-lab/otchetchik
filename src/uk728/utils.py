@@ -20,6 +20,19 @@ def to_float(value: Any, default: float = 0.0) -> float:
         return default
 
 
+def validate_claim_counts(claims: dict) -> None:
+    """Keep saved counts within the same exact integer range as the editor."""
+    for field in ("pretensions_count", "lawsuits_count"):
+        value = claims.get(field, 0)
+        try:
+            amount = Decimal(str(0 if value is None or value == "" else value))
+        except (InvalidOperation, ValueError):
+            raise ValueError("Претензионная работа: требуется целое неотрицательное количество.") from None
+        if (not amount.is_finite() or not 0 <= amount <= 2**53 - 1
+                or amount != amount.to_integral_value()):
+            raise ValueError("Претензионная работа: требуется целое неотрицательное количество.")
+
+
 def finite_total(values: Iterable[Any]) -> float:
     """Keep the established float accumulation order, but never return infinity."""
     total = 0.0
