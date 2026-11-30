@@ -563,5 +563,47 @@ class WorkListTransferTests(unittest.TestCase):
             self.application.processEvents()
 
 
+    def test_bulk_selection_button_requires_confirmation(self):
+        dialog = AssistantWorkListDialog(self.report_id)
+        self.addCleanup(dialog.close)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            dialog.select_content.click()
+        self.assertFalse(dialog.apply_button.isEnabled())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            dialog.select_content.click()
+        self.assertEqual([choice.currentData() for choice in dialog.choices],
+                         [CONTENT, CONTENT, SKIP, SKIP])
+        self.assertTrue(dialog.apply_button.isEnabled())
+
+    def test_report_page_import_reloads_actual_rows_after_commit(self):
+        window = MainWindow()
+        self.addCleanup(window.close)
+        page = window.reports_tab
+        company = db.row("SELECT company_id FROM reports WHERE id=?", (self.report_id,))[0]
+        house = db.row("SELECT house_id FROM reports WHERE id=?", (self.report_id,))[0]
+        page.reload_filters()
+        page.company_filter.setCurrentIndex(page.company_filter.findData(company))
+        page.house_filter.setCurrentIndex(page.house_filter.findData(house))
+        page.year_filter.setValue(2025)
+        page.refresh()
+        self.assertEqual(page.current_id, self.report_id)
+        page.notes.setPlainText("Учебное изменение до переноса")
+
+        def transfer(dialog):
+            dialog.choices[0].setCurrentIndex(dialog.choices[0].findData(CONTENT))
+            with patch.object(QMessageBox, "information"):
+                dialog.apply_button.click()
+            return dialog.result()
+
+        with patch.object(AssistantWorkListDialog, "exec", new=transfer):
+            page.import_assistant_work_list()
+        self.assertEqual(page.content_table.rowCount(), 1)
+        self.assertEqual(float(page.content_table.value(0, 6).replace(" ", "").replace(",", ".")), 3000)
+        self.assertEqual(page.notes.toPlainText(), "Учебное изменение до переноса")
+        self.assertFalse(page._dirty_report)
+        self.assertEqual(db.row("SELECT plan_cost FROM report_content_items WHERE report_id=?",
+                                (self.report_id,))[0], 3000)
+
+
 if __name__ == "__main__":
     unittest.main()
