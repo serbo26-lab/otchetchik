@@ -112,7 +112,8 @@ def _decimal(value: object, *, house_id: str) -> float | None:
         raise AssistantSourceError(
             f"В базе Ассистента у дома {house_id} некорректная площадь: {value!r}."
         ) from None
-    if not number.is_finite() or number < 0 or not isfinite(float(number)):
+    if (not number.is_finite() or number < 0 or not isfinite(float(number))
+            or (number and not float(number))):
         raise AssistantSourceError(
             f"В базе Ассистента у дома {house_id} некорректная площадь: {value!r}."
         )
@@ -125,7 +126,7 @@ def _source_date(value: object, *, house_id: str, field: str) -> str:
     Assistant can store exact dates as DD.MM.YYYY or YYYY-MM-DD. Preserve
     blanks, and reject invalid input rather than silently erasing dates.
     """
-    raw = str(value or "").strip()
+    raw = str(value if value is not None else "").strip()
     if not raw:
         return ""
     if parse_date(raw) is None:
@@ -176,7 +177,8 @@ def _normalize_houses(house_rows, org_ids):
     for house in house_rows:
         key = str(house["id"] or "").strip()
         owner = str(house["organization_id"] or "").strip()
-        if not key or key in house_ids or owner not in org_ids:
+        if (not key or key in house_ids or owner not in org_ids
+                or key != str(house["id"]) or owner != str(house["organization_id"])):
             raise AssistantSourceError(
                 "У дома в базе Ассистента отсутствует корректный ID или связь с УО."
             )

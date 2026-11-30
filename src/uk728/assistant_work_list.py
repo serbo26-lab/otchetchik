@@ -175,7 +175,8 @@ def _source_snapshot(path: Path, house_source_id: str, year: int):
     if not records:
         raise WorkListImportError("Перечень работ за выбранный год пуст.")
     identifiers = [str(item["id"] or "").strip() for item in records]
-    if any(not key for key in identifiers) or len(set(identifiers)) != len(identifiers):
+    if (any(not key or key != str(item["id"]) for key, item in zip(identifiers, records))
+            or len(set(identifiers)) != len(identifiers)):
         raise WorkListImportError("В перечне работ отсутствуют уникальные идентификаторы строк.")
     raw = json.dumps(
         {"list": work_list, "items": records}, ensure_ascii=False,

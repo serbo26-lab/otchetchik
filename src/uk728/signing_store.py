@@ -79,7 +79,11 @@ def save_options(company_id, *, expected=None, **changes):
     allowed = {"stamp", "stamp_name", "stamp_settings", "insert_images", "customer_signature_placeholder"}
     if set(changes) - allowed:
         raise ValueError("Неизвестная настройка подписания.")
+    for key in ("insert_images", "customer_signature_placeholder"):
+        if key in changes and (type(changes[key]) not in (bool, int) or changes[key] not in (0, 1)):
+            raise ValueError("Некорректный флаг настроек подписания.")
     with closing(db.connect()) as conn, conn:
+        conn.execute(db.BEGIN_IMMEDIATE_SQL)
         owner = conn.execute("SELECT assistant_source_id FROM companies WHERE id=?", (company_id,)).fetchone()
         if owner is None or owner["assistant_source_id"] is not None:
             raise ValueError("Параметры связанной УО изменяются в Ассистенте.")

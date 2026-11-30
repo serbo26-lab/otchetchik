@@ -68,9 +68,12 @@ def finite_total(values: Iterable[Any]) -> float:
     for value in values:
         raw = str(value if value is not None else "").strip().replace("\xa0", "").replace(" ", "").replace(",", ".")
         try:
-            number = float(Decimal(raw)) if raw else 0.0
+            decimal = Decimal(raw) if raw else Decimal(0)
+            number = float(decimal)
         except (InvalidOperation, ValueError, OverflowError):
             raise ValueError("Итоговая сумма содержит некорректное число.") from None
+        if decimal and not number:
+            raise ValueError("Итоговая сумма содержит слишком малое числовое значение.")
         total += number
     if not isfinite(total):
         raise ValueError("Итоговая сумма превышает допустимый числовой диапазон.")

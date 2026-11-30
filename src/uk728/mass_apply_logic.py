@@ -42,7 +42,7 @@ class OutdatedPreview(ValueError):
 
 
 def amount(value: Any, label: str, *, strictly_positive: bool = False) -> Decimal:
-    text = str(value if value is not None else "").strip().replace(" ", "").replace(",", ".")
+    text = str(value if value is not None else "").strip().replace("\xa0", "").replace(" ", "").replace(",", ".")
     if not text:
         raise ValueError(f"Введите значение поля «{label}».")
     try:

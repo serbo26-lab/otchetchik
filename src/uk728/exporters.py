@@ -132,7 +132,7 @@ def _new_export_path(base: Path):
 def _period_line(report: dict[str, Any]) -> str:
     try:
         year = int(report.get("year") or 0)
-    except ValueError:
+    except (ValueError, TypeError, OverflowError):
         year = 0
     start = report.get("period_start") or ""
     end = report.get("period_end") or ""

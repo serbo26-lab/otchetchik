@@ -1390,14 +1390,17 @@ class ReportsTab(BaseTab):
             target_table = self.management_table
         return target_table
 
+    @staticmethod
+    def _template_existing_keys(table):
+        ids = {table.value(row, 1) for row in range(table.rowCount())}
+        names = {table.value(row, 2).strip().casefold() for row in range(table.rowCount())}
+        return ids - {""}, names - {""}
+
     def _apply_template_items(self, items, target_section, template_section):
         prepared = []
         skipped = 0
         target_table = self._template_target_table(target_section)
-        known_ids = {target_table.value(row, 1)
-                     for row in range(target_table.rowCount()) if target_table.value(row, 1)}
-        known_names = {target_table.value(row, 2).strip().casefold()
-                       for row in range(target_table.rowCount()) if target_table.value(row, 2).strip()}
+        known_ids, known_names = self._template_existing_keys(target_table)
         for it in items:
             item_section = self._template_item_section(it, template_section)
             if item_section != target_section:
@@ -1414,8 +1417,7 @@ class ReportsTab(BaseTab):
             cost = template_item_cost(it)
             if work_key:
                 known_ids.add(work_key)
-            if name_key:
-                known_names.add(name_key)
+            known_names.add(name_key)
             prepared.append((it, cost))
         for item, cost in prepared:
             self._append_template_item(target_section, item, cost)
