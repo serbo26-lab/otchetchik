@@ -5,7 +5,7 @@ import sqlite3
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QSettings
+from PySide6.QtCore import Qt, QTimer, QSettings, QLockFile
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -24,7 +24,7 @@ from . import db, assistant_source
 from .property_ui import CompaniesTab, HousesTab
 from .db import connect
 from .reports_ui import AddFromReferenceDialog, CreateReportDialog, ReportsTab
-from .paths import make_backup
+from .paths import data_dir, make_backup
 from .backup_restore import apply_pending_restore
 from .backups_ui import BackupsTab
 from .ui_style import apply_theme
@@ -425,6 +425,27 @@ def main():
     app = QApplication(sys.argv)
     install_dialog_translation(app)
     install_exception_hook()
+    try:
+        lock = QLockFile(str(data_dir() / ".reporter.lock"))
+        # A running editor can legitimately be open for days.
+        lock.setStaleLockTime(0)
+        if not lock.tryLock(0):
+            QMessageBox.critical(
+                None, "База уже используется",
+                "Не удалось получить исключительный доступ к папке данных. "
+                "Закройте другой экземпляр Отчётчика или проверьте права доступа."
+            )
+            return 1
+    except OSError as exc:
+        QMessageBox.critical(None, "Не удалось открыть папку данных", str(exc))
+        return 1
+    try:
+        return _run_locked(app)
+    finally:
+        lock.unlock()
+
+
+def _run_locked(app):
     try:
         # A restore is only safe before opening SQLite through any app page.
         protected = apply_pending_restore()
