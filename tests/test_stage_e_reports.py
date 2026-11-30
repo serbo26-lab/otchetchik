@@ -50,6 +50,7 @@ class ReportWorkflowTests(TestCase):
     def _dispose_window(self):
         self.window.timer.stop()
         self.window.context_timer.stop()
+        self.window._layout_timer.stop()
         self.window.reports_tab._autosave_timer.stop()
         self.window.close()
         self.window.reports_tab._autosave_timer.stop()
