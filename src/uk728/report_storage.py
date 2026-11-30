@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from math import isfinite
 
+from .utils import record_id
+
 COLUMNS = {
     "report_content_items": ("work_item_id", "name", "unit", "unit_price", "plan_qty", "plan_cost", "actual_qty", "actual_cost", "position"),
     "report_repair_items": ("work_item_id", "name", "basis", "cost", "volume", "act_details", "position"),
@@ -20,7 +22,9 @@ def _same_field(a, b):
 
 
 def same_business_data(old, fields, keys):
-    return all(_same_field(old[key], fields[key]) for key in keys if key != "position")
+    return all((old[key] == fields[key] if key == "work_item_id"
+                else _same_field(old[key], fields[key]))
+               for key in keys if key != "position")
 
 
 def _validate_row_names(table, rows):
@@ -70,7 +74,11 @@ def _validate_row_ids(rows, existing):
     """Reject stale or repeated persisted IDs before modifying any section rows."""
     seen = set()
     for payload in rows:
-        row_id = int(payload.get("id") or 0)
+        try:
+            row_id = record_id(payload.get("id"), allow_empty=True)
+            record_id(payload.get("work_item_id"), allow_empty=True)
+        except ValueError as exc:
+            raise ValueError("Некорректный идентификатор строки или работы. Отчет не сохранен.") from exc
         if not row_id:
             continue
         if row_id not in existing or row_id in seen:
@@ -117,8 +125,9 @@ def sync_report_rows(conn, table, report_id, rows):
         if not str(payload.get("name") or "").strip():
             continue
         values = {key: payload.get(key) for key in keys}
+        values["work_item_id"] = record_id(values["work_item_id"], allow_empty=True) or None
         values["position"] = row_index + 1
-        row_id = int(payload.get("id") or 0)
+        row_id = record_id(payload.get("id"), allow_empty=True)
         if row_id:
             _update_existing_row(conn, table, report_id, keys, existing, row_id, values)
             kept.add(row_id)

@@ -254,7 +254,7 @@ class StorageAcceptanceTests(unittest.TestCase):
         original = paths.remove_private_snapshot
 
         def fail_for_staged(path):
-            if path == staged:
+            if path.resolve() == staged.resolve():
                 raise PermissionError("synthetic lock")
             return original(path)
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from math import isfinite
 
+from .utils import record_id
+
 ITEM_FIELDS = ("work_item_id", "name", "unit", "unit_price", "plan_qty", "position")
 
 
@@ -39,7 +41,8 @@ def _prepare_rows(rows, existing):
     kept = set()
     prepared = []
     for index, payload in enumerate(rows):
-        row_id = int(payload.get("id") or 0)
+        row_id = record_id(payload.get("id"), allow_empty=True)
+        record_id(payload.get("work_item_id"), allow_empty=True)
         if not str(payload.get("name") or "").strip():
             raise ValueError(
                 f"Шаблон, строка {index + 1}: заполните наименование "
@@ -50,6 +53,7 @@ def _prepare_rows(rows, existing):
                 raise ValueError("Состав шаблона изменился. Откройте шаблон заново.")
             kept.add(row_id)
         fields = {key: payload[key] for key in ITEM_FIELDS if key != "position"}
+        fields["work_item_id"] = record_id(fields["work_item_id"], allow_empty=True) or None
         template_item_cost(fields)
         fields["position"] = index + 1
         prepared.append((index, row_id, fields))

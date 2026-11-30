@@ -20,6 +20,21 @@ def to_float(value: Any, default: float = 0.0) -> float:
         return default
 
 
+def record_id(value: Any, *, allow_empty: bool = False) -> int:
+    """SQLite identities are exact integers, not rounded numeric amounts."""
+    if allow_empty and (value is None or type(value) in (int, str) and value in ("", 0, "0")):
+        return 0
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError("Некорректный идентификатор записи.")
+    raw = str(value).strip()
+    if not raw.isascii() or not raw.isdecimal() or len(raw) > 19:
+        raise ValueError("Некорректный идентификатор записи.")
+    result = int(raw)
+    if not 0 < result <= 2**63 - 1:
+        raise ValueError("Некорректный идентификатор записи.")
+    return result
+
+
 def validate_claim_counts(claims: dict) -> None:
     """Keep saved counts within the same exact integer range as the editor."""
     for field in ("pretensions_count", "lawsuits_count"):
@@ -37,7 +52,12 @@ def finite_total(values: Iterable[Any]) -> float:
     """Keep the established float accumulation order, but never return infinity."""
     total = 0.0
     for value in values:
-        total += to_float(value)
+        raw = str(value if value is not None else "").strip().replace("\\xa0", "").replace(" ", "").replace(",", ".")
+        try:
+            number = float(Decimal(raw)) if raw else 0.0
+        except (InvalidOperation, ValueError, OverflowError):
+            raise ValueError("Итоговая сумма содержит некорректное число.") from None
+        total += number
     if not isfinite(total):
         raise ValueError("Итоговая сумма превышает допустимый числовой диапазон.")
     return total

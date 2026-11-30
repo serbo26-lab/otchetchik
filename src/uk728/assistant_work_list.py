@@ -72,7 +72,7 @@ def _parse_amount(raw: object, label: str) -> Decimal:
         result = Decimal(value)
     except (InvalidOperation, ValueError):
         raise WorkListImportError(f"Некорректное число в графе «{label}».") from None
-    if not result.is_finite() or result < 0 or not isfinite(float(result)):
+    if not result.is_finite() or result < 0 or not isfinite(float(result)) or (result and not float(result)):
         raise WorkListImportError(f"Некорректное число в графе «{label}».")
     return result
 
@@ -202,11 +202,13 @@ def _candidate(item: dict, already: bool) -> Candidate:
         count = _parse_amount(item.get("quantity"), "Количество")
         cost = _parse_amount(item.get("cost"), "Стоимость")
         qty = volume * count
-        if not isfinite(float(qty)) or not isfinite(float(price * qty)):
+        product = price * qty
+        if not all(isfinite(float(value)) and (not value or float(value) != 0)
+                   for value in (qty, product)):
             raise WorkListImportError("Результат расчёта превышает допустимый числовой диапазон.")
         # In Assistant cost = price * volume * quantity. The official
         # content form has just price * amount, so multiply its two factors.
-        if abs(price * qty - cost) > Decimal("0.02"):
+        if abs(product - cost) > Decimal("0.02"):
             raise WorkListImportError("Стоимость не совпадает с ценой × объёмом × количеством.")
     except WorkListImportError as exc:
         problem = str(exc)
@@ -273,8 +275,10 @@ def _requested_rows(preview, selections):
         raise WorkListImportError("В выборе обнаружены посторонние позиции.")
     requested = []
     for item_id, pair in selections.items():
+        if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+            raise WorkListImportError("Некорректный формат выбора позиции.")
         section, unit = pair
-        if section not in SECTIONS:
+        if section not in SECTIONS or not isinstance(unit, str):
             raise WorkListImportError("Неверный раздел отчёта.")
         if section == SKIP:
             continue
