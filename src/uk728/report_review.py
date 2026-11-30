@@ -143,6 +143,14 @@ def _check_numbers(bundle, report, house, errors):
                 errors.append(f"{section}: строка {index} содержит некорректное число.")
 
 
+def validate_export_numbers(bundle):
+    """Do not let direct generators silently format invalid saved numbers."""
+    errors = []
+    _check_numbers(bundle, bundle.get("report") or {}, bundle.get("house") or {}, errors)
+    if errors:
+        raise ValueError(errors[0])
+
+
 def _check_totals(bundle, errors):
     sections = (
         (CONTENT_SECTION, "content", ("plan_cost", "actual_cost")),
