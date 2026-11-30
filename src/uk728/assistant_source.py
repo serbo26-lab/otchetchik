@@ -140,8 +140,8 @@ def _validate_organization_ids(organizations):
     org_ids: set[str] = set()
     for org in organizations:
         key = str(org["id"] or "").strip()
-        if not key or key in org_ids:
-            raise AssistantSourceError("В базе Ассистента обнаружен повторный или пустой ID УО.")
+        if not key or key in org_ids or key != str(org["id"]):
+            raise AssistantSourceError("В базе Ассистента обнаружен повторный, пустой или некорректный ID УО.")
         org_ids.add(key)
     return org_ids
 
@@ -384,7 +384,27 @@ def _sync_organizations(conn, organizations):
     return mapping, new_companies
 
 
-def _house_needs_update(house, existing, owner):
+def _effective_house_total(house, existing):
+    if house["total_area"] is not None:
+        return house["total_area"]
+    key = house["id"]
+    residential = house["residential_area"]
+    if residential is None:
+        residential = existing["residential_area"]
+    non_residential = house["non_residential_area"]
+    if non_residential is None:
+        non_residential = existing["non_residential_area"]
+    a = _decimal(residential, house_id=key)
+    b = _decimal(non_residential, house_id=key)
+    if a is None or b is None:
+        return existing["total_area"]
+    total = a + b
+    if not isfinite(total):
+        raise AssistantSourceError(f"У дома {key} сумма площадей превышает допустимый диапазон.")
+    return total
+
+
+def _house_needs_update(house, existing, owner, total):
     fields = {
         "company_id": owner,
         "address": house["address"],
@@ -401,19 +421,13 @@ def _house_needs_update(house, existing, owner):
         incoming = house[field]
         fields[missing_flag] = int(incoming is None)
         fields[field] = existing[field] if incoming is None else incoming
-    if house["total_area"] is None:
-        residential = fields["residential_area"]
-        non_residential = fields["non_residential_area"]
-        if residential is not None and non_residential is not None:
-            # Leave unusual legacy values to SQLite's existing arithmetic.
-            if not isinstance(residential, (int, float)) or not isinstance(non_residential, (int, float)):
-                return True
-            fields["total_area"] = residential + non_residential
+    fields["total_area"] = total
     return any(existing[key] != value for key, value in fields.items())
 
 
 def _update_linked_house(conn, house, existing, owner):
-    if not _house_needs_update(house, existing, owner):
+    total = _effective_house_total(house, existing)
+    if not _house_needs_update(house, existing, owner, total):
         return
     hid = int(existing["id"])
     if existing["company_id"] != owner:
@@ -440,22 +454,12 @@ def _update_linked_house(conn, house, existing, owner):
             house["non_residential_area"],
             int(house["residential_area"] is None),
             int(house["non_residential_area"] is None),
-            house["total_area"], int(house["total_area"] is None),
+            total, int(house["total_area"] is None),
             house["management_start"], house["management_end"],
             house["management_agreement_number"],
             house["management_agreement_date"], hid,
         ),
     )
-    # When the source has no usable total, a complete locally
-    # supplied breakdown can still determine the report area.
-    # Never replace an available source charge_area with it.
-    if house["total_area"] is None:
-        conn.execute(
-            "UPDATE houses SET total_area=residential_area+non_residential_area "
-            "WHERE id=? AND residential_area IS NOT NULL "
-            "AND non_residential_area IS NOT NULL",
-            (hid,),
-        )
 
 
 def _sync_houses(conn, houses, mapping):
