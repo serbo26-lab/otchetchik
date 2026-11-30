@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - dev/v1.6.106
   pull_request:
     branches:
       - main
@@ -178,8 +179,16 @@ jobs:
             if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
           }
 
+      - name: Upload verified EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: Otchetnost_UK_728_DEV_${{ github.run_number }}
+          path: dist/Otchetnost_UK_728.exe
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Publish single EXE to Dev Build
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/dev/v1.6.106')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -191,7 +200,7 @@ jobs:
 
           $version = (Get-Content 'VERSION' -Raw -Encoding utf8).Trim()
           $notes = @'
-          **В РАЗРАБОТКЕ, НА ТЕКУЩЕЙ СТАДИИ РАБОТАЕТ ПОСРЕДСТВЕННО, НЕ ИМЕЕТ СВЯЗИ С ОБЩЕЙ БД ИЗ ДРУГИХ ПО И СИНХРОНИЗАЦИИ ГИС ЖКХ!**
+          **Тестовая версия для ручной приемки. Не финальный релиз.**
 
           Тестовая сборка программы «Отчетность УК» для Windows.
 
@@ -199,9 +208,9 @@ jobs:
 
           **Данные:** при первом запуске рядом с программой автоматически создается папка `data`. При обновлении заменяйте только EXE и сохраняйте папку `data`.
 
-          История изменений: [CHANGELOG.md](https://github.com/serbo26-lab/otchetchik/blob/main/CHANGELOG.md).
+          Перед проверкой на рабочих данных сделайте резервную копию папки `data`. Источник ГИС ЖКХ Ассистента используется только для чтения.
           '@
-          $notes = "**Версия: $version**" + [Environment]::NewLine + [Environment]::NewLine + $notes
+          $notes = "**Версия: $version DEV**" + [Environment]::NewLine + "**Коммит: $env:GITHUB_SHA**" + [Environment]::NewLine + "История изменений: https://github.com/$env:GH_REPO/blob/$env:GITHUB_SHA/CHANGELOG.md" + [Environment]::NewLine + [Environment]::NewLine + $notes
           $notesFile = Join-Path $env:RUNNER_TEMP 'otchetchik-dev-notes.md'
           [System.IO.File]::WriteAllText($notesFile, $notes, [System.Text.UTF8Encoding]::new($false))
 
