@@ -1540,17 +1540,27 @@ class ReportsTab(BaseTab):
             inserted_rows.append((widget, result))
         return inserted_rows
 
-    def _sync_finance_and_claims(self, conn, rid):
-        # Keep stable financial row IDs rather than deleting and recreating
-        # all owner/tenant rows on every autosave.
+    def _finance_payer_types(self, conn, rid):
+        # Payer identities are fixed in the UI. Reject corruption rather than
+        # silently deleting financial history if a label or row disappears.
         payer_types = []
         for row_index in range(self.finance_table.rowCount()):
             payer = self.finance_table.value(row_index, 1).strip()
             if not payer:
-                continue
+                raise ValueError("Не указан вид плательщика. Финансовые данные не сохранены.")
             if payer in payer_types:
                 raise ValueError(f"Повторяется вид плательщика: {payer}")
             payer_types.append(payer)
+        stored = {row[0] for row in conn.execute(
+            "SELECT payer_type FROM report_financials WHERE report_id=?", (rid,))}
+        if set(payer_types) != stored:
+            raise ValueError("Изменился состав плательщиков. Финансовые данные не сохранены.")
+        return payer_types
+
+    def _sync_finance_and_claims(self, conn, rid):
+        # Keep stable financial row IDs and the existing payer identities.
+        payer_types = self._finance_payer_types(conn, rid)
+        for row_index, payer in enumerate(payer_types):
             conn.execute(
                 """INSERT INTO report_financials
                    (report_id,payer_type,debt_start,accrued,paid,debt_end)
@@ -1565,14 +1575,6 @@ class ReportsTab(BaseTab):
                  to_float(self.finance_table.value(row_index, 4)),
                  to_float(self.finance_table.value(row_index, 5))),
             )
-        if payer_types:
-            placeholders = ",".join("?" for _ in payer_types)
-            conn.execute(
-                f"DELETE FROM report_financials WHERE report_id=? "
-                f"AND payer_type NOT IN ({placeholders})", (rid, *payer_types)
-            )
-        else:
-            conn.execute("DELETE FROM report_financials WHERE report_id=?", (rid,))
         conn.execute(
             """INSERT INTO report_claims
                (report_id,pretensions_count,lawsuits_count,recovered_amount)
