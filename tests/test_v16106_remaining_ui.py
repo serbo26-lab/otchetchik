@@ -38,9 +38,20 @@ class RemainingUIAuditTests(unittest.TestCase):
         self.addCleanup(override.stop)
         db.init_db()
 
+    def dispose_widget(self, widget):
+        # Closing a Qt widget only hides it; native popup/style objects can
+        # outlive the Python test. Drain deferred deletion before re-theming
+        # the QApplication in the next test.
+        if isinstance(widget, ClickComboBox):
+            widget.hidePopup()
+        widget.close()
+        widget.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+
     def test_backup_source_picker_cancel_connect_and_refresh(self):
         page = BackupsTab()
-        self.addCleanup(page.close)
+        self.addCleanup(self.dispose_widget, page)
         source = self.root / "synthetic.db"
         source_fixture(source)
         before = paths._logical_digest(paths.db_path())
@@ -58,7 +69,7 @@ class RemainingUIAuditTests(unittest.TestCase):
 
     def test_external_backup_picker_and_data_folder(self):
         page = BackupsTab()
-        self.addCleanup(page.close)
+        self.addCleanup(self.dispose_widget, page)
         backup = paths.make_backup("manual")
         with patch.object(page, "_confirm_restore") as confirm:
             with patch.object(QFileDialog, "getOpenFileName", return_value=("", "")):
@@ -78,7 +89,7 @@ class RemainingUIAuditTests(unittest.TestCase):
         db.execute("INSERT INTO companies(name) VALUES(?)", ("Учебная УО",))
         second = paths.make_backup("manual")
         page = BackupsTab()
-        self.addCleanup(page.close)
+        self.addCleanup(self.dispose_widget, page)
         self.assertEqual(page.archive_list.count(), 2)
         original_stat = Path.stat
 
@@ -100,7 +111,7 @@ class RemainingUIAuditTests(unittest.TestCase):
     def test_backup_and_restore_failures_keep_archive_and_current_database(self):
         backup = paths.make_backup("manual")
         page = BackupsTab()
-        self.addCleanup(page.close)
+        self.addCleanup(self.dispose_widget, page)
         before = paths._logical_digest(paths.db_path())
         with patch("src.uk728.backups_ui.make_backup", side_effect=OSError("synthetic disk full")), \
              patch.object(QMessageBox, "warning") as warning:
@@ -122,7 +133,7 @@ class RemainingUIAuditTests(unittest.TestCase):
 
     def test_table_keyboard_copy_paste_and_delegate_commit(self):
         table = CopyPasteTable(2, 2)
-        self.addCleanup(table.close)
+        self.addCleanup(self.dispose_widget, table)
         table.set_value(0, 0, "Учебная строка")
         table.set_value(0, 1, "шт.")
         table.setCurrentCell(0, 0)
@@ -149,8 +160,8 @@ class RemainingUIAuditTests(unittest.TestCase):
     def test_context_menus_preserve_readonly_preview(self):
         normal = CopyPasteTable(1, 1)
         preview = MassPreviewTable(1, 1)
-        self.addCleanup(normal.close)
-        self.addCleanup(preview.close)
+        self.addCleanup(self.dispose_widget, normal)
+        self.addCleanup(self.dispose_widget, preview)
         normal.set_value(0, 0, "Учебная строка")
         normal.setCurrentCell(0, 0)
         preview.set_value(0, 0, "Учебный предпросмотр")
@@ -177,7 +188,7 @@ class RemainingUIAuditTests(unittest.TestCase):
                            (company, "Учебный дом"))
         report = db.create_report(company, house, 2025)
         window = MainWindow()
-        self.addCleanup(window.close)
+        self.addCleanup(self.dispose_widget, window)
         window.show()
         self.app.processEvents()
         self.assertIn("Санитарное содержание", window.works_tab.category_names())
@@ -235,7 +246,7 @@ class RemainingUIAuditTests(unittest.TestCase):
 
     def test_context_refresh_survives_sqlite_exception(self):
         window = MainWindow()
-        self.addCleanup(window.close)
+        self.addCleanup(self.dispose_widget, window)
         with patch.object(window, "_refresh_sidebar_company", side_effect=sqlite3.OperationalError("synthetic lock")):
             window.refresh_context()
         self.assertIn("недоступен", window.page_header.context.text())
@@ -246,7 +257,7 @@ class RemainingUIAuditTests(unittest.TestCase):
 
     def test_combobox_mouse_click_opens_list_and_preserves_choice(self):
         combo = ClickComboBox()
-        self.addCleanup(combo.close)
+        self.addCleanup(self.dispose_widget, combo)
         combo.addItems(["Учебный вариант А", "Учебный вариант Б"])
         combo.resize(260, 35)
         combo.show()
