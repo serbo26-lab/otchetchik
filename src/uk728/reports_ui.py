@@ -1743,10 +1743,28 @@ class ReportsTab(BaseTab):
             win.set_save_status("saved")
         if not silent:
             self.msg("Отчет сохранен")
-        if refresh_after:
+        self._refresh_after_report_save(rid, refresh_after)
+
+    def _refresh_after_report_save(self, rid, refresh_after):
+        # Do not override a new filter or list selection that triggered a flush.
+        item = self.list.currentItem()
+        follow_year = (
+            self._current_report_filters() == self._last_report_filters
+            and item is not None and item.data(Qt.UserRole) == rid
+            and self.year.value() != self.year_filter.value()
+        )
+        if follow_year:
+            blocked = self.year_filter.blockSignals(True)
+            try:
+                self.year_filter.setValue(self.year.value())
+            finally:
+                self.year_filter.blockSignals(blocked)
+        if refresh_after or follow_year:
             try:
                 self.refresh()
             except (ValueError, OSError, sqlite3.Error) as exc:
+                if follow_year:
+                    self._restore_report_filters()
                 self.msg(f"Отчет сохранен, но список не обновлен: {exc}")
 
     def _reviewed_export_id(self):

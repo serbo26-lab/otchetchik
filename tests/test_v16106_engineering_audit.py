@@ -182,6 +182,28 @@ class EngineeringInvariantTests(FinalFixture, unittest.TestCase):
                 page.refresh()
                 self.assertEqual(page.list.count(), count + 1)
 
+    def test_saved_report_year_follows_editor_without_losing_selection(self):
+        page = self.reports()
+        ident = self.report
+        page.year.setValue(2026)
+        page.notes.setPlainText("Synthetic moved report")
+        page.flush_autosave()
+        self.assertEqual(page.year_filter.value(), 2026)
+        self.assertEqual(page.current_id, ident)
+        self.assertEqual(db.load_report_bundle(ident)["report"]["year"], 2026)
+        self.assertEqual(page.notes.toPlainText(), "Synthetic moved report")
+        self.assertFalse(page._dirty_report)
+
+    def test_explicit_filter_change_is_not_overridden_by_year_save(self):
+        page = self.reports()
+        ident = self.report
+        other = db.create_report(self.company, self.house, 2024)
+        page.year.setValue(2026)
+        page.year_filter.setValue(2024)
+        self.assertEqual(page.current_id, other)
+        self.assertEqual(page.year_filter.value(), 2024)
+        self.assertEqual(db.load_report_bundle(ident)["report"]["year"], 2026)
+
     def test_seeded_navigation_and_autosave_match_independent_state(self):
         rng = Random(728)
         targets = {}

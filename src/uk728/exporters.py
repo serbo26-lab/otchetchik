@@ -180,7 +180,7 @@ def _content_rows(bundle: dict[str, Any]) -> list[list[Any]]:
         plan_cost = to_float(item.get("plan_cost"))
         actual_cost = to_float(item.get("actual_cost"))
         content_data.append([i, item.get("name", ""), item.get("unit", ""), money(item.get("unit_price")), money(item.get("plan_qty")), money(plan_cost), money(item.get("actual_qty")), money(actual_cost)])
-    content_data.append([TOTAL_LABEL, "", "", "", "", money(total_plan), "", money(total_actual)])
+    content_data.append([TOTAL_LABEL, "", "", "", "-", money(total_plan), "-", money(total_actual)])
     return content_data
 
 
@@ -189,7 +189,7 @@ def _repair_rows(bundle: dict[str, Any]) -> list[list[Any]]:
     total_repair = finite_total(item.get("cost") for item in bundle["repair"])
     for i, item in enumerate(bundle["repair"], 1):
         repair_data.append([i, item.get("name", ""), item.get("basis", ""), money(item.get("cost")), item.get("volume", ""), item.get("act_details", "")])
-    repair_data.append([TOTAL_LABEL, "", "", money(total_repair), "", ""])
+    repair_data.append([TOTAL_LABEL, "", "", money(total_repair), "-", "-"])
     return repair_data
 
 
@@ -219,6 +219,14 @@ def _header_layout(headers):
     if headers in (REPAIR_HEADERS, CLAIMS_HEADERS, FINANCIAL_HEADERS):
         rows.append(list(range(1, len(headers) + 1)))
     return rows, []
+
+
+def _total_span(headers, data, header_count):
+    for columns, end in ((CONTENT_HEADERS, 3), (REPAIR_HEADERS, 2), (FINANCIAL_HEADERS, 1)):
+        if headers == columns and data and data[-1][0] == TOTAL_LABEL:
+            row = header_count + len(data) - 1
+            return [(row, 0, row, end)]
+    return []
 
 
 def _word_table(doc, headers, rows):
@@ -258,6 +266,8 @@ def _word_table(doc, headers, rows):
         row[i].width = widths[i]
         if value != "":
             row[i].text = str(value)
+    for r1, c1, r2, c2 in _total_span(headers, rows, len(header_rows)):
+        tbl.cell(r1, c1).merge(tbl.cell(r2, c2))
 
 
 def _xlsx_cell(ws, row, column, value):
@@ -305,6 +315,8 @@ def _write_xlsx_table(ws, r, headers, data, widths_count, styles):
             cell.alignment = Alignment(wrap_text=True, vertical="top")
         ws.row_dimensions[r].height = _row_height(row_data, widths)
         r += 1
+    for r1, c1, r2, c2 in _total_span(headers, data, len(header_rows)):
+        ws.merge_cells(start_row=start+r1, start_column=c1+1, end_row=start+r2, end_column=c2+1)
     if not data:
         for c in range(1, widths_count + 1):
             cell = ws.cell(r, c, "")
@@ -543,6 +555,7 @@ def export_pdf(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
         # The default Platypus frame adds 6 pt padding on both sides.
         widths = _fit_pdf_columns(col_widths, doc.width - 12) if col_widths else None
         header_rows, spans = _header_layout(headers)
+        spans += _total_span(headers, data, len(header_rows))
         table = Table([[paragraph(x) for x in row] for row in header_rows + data],
                       colWidths=widths, repeatRows=len(header_rows), splitInRow=1)
         table.setStyle(TableStyle([

@@ -338,6 +338,11 @@ class AcceptanceStageTests(unittest.TestCase):
                 for row in xlsx_rows[start + number_row:start + len(table.rows)]
             ]
             actual = [[cell.text for cell in row.cells] for row in table.rows[number_row:]]
+            if expected[-1][0] == "ИТОГО":
+                # Word exposes the text of a merged cell at all covered positions.
+                span = 4 if columns == 8 else (3 if start == header_rows[1] else 2)
+                self.assertEqual(actual[-1][:span], ["ИТОГО"] * span)
+                actual[-1][1:span] = [""] * (span - 1)
             self.assertEqual(actual, expected)
 
     def test_shared_table_rows_preserve_empty_sections_and_official_payers(self):
@@ -345,8 +350,8 @@ class AcceptanceStageTests(unittest.TestCase):
             {"payer_type": "Наниматели", "debt_start": 0, "accrued": 0,
              "paid": 0, "debt_end": 0, "notes": ""},
         ]}
-        self.assertEqual(_content_rows(bundle), [["ИТОГО", "", "", "", "", "0", "", "0"]])
-        self.assertEqual(_repair_rows(bundle), [["ИТОГО", "", "", "0", "", ""]])
+        self.assertEqual(_content_rows(bundle), [["ИТОГО", "", "", "", "-", "0", "-", "0"]])
+        self.assertEqual(_repair_rows(bundle), [["ИТОГО", "", "", "0", "-", "-"]])
         self.assertEqual(_financial_table_rows(bundle), [
             [1, "Платежи собственников помещений в многоквартирном доме", "", "", "", ""],
             [2, "Платежи нанимателей помещений в многоквартирном доме", "0", "0", "0", "0"],
