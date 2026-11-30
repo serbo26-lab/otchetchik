@@ -11,7 +11,7 @@ from unittest.mock import patch
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMenu, QStyleOptionViewItem
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMenu, QMessageBox, QStyleOptionViewItem
 
 from src.uk728 import db, paths, assistant_source
 from src.uk728.app import MainWindow
@@ -72,6 +72,53 @@ class RemainingUIAuditTests(unittest.TestCase):
             page.show_data_path()
             self.assertEqual(open_url.call_args.args[0].toLocalFile(), str(paths.data_dir()).replace("\\", "/"))
             self.assertIn(str(paths.data_dir()), message.call_args.args[0])
+
+    def test_archive_refresh_skips_unavailable_file_and_recovers(self):
+        first = paths.make_backup("manual")
+        db.execute("INSERT INTO companies(name) VALUES(?)", ("Учебная УО",))
+        second = paths.make_backup("manual")
+        page = BackupsTab()
+        self.addCleanup(page.close)
+        self.assertEqual(page.archive_list.count(), 2)
+        original_stat = Path.stat
+
+        def stat_or_fail(path, *args, **kwargs):
+            if path == first:
+                raise FileNotFoundError("synthetic unavailable archive")
+            return original_stat(path, *args, **kwargs)
+
+        with patch.object(Path, "stat", new=stat_or_fail):
+            page.refresh()
+        self.assertEqual(page.archive_list.count(), 1)
+        self.assertEqual(page.archive_list.item(0).data(Qt.UserRole), str(second))
+        self.assertIn("Недоступных копий: 1", page.info.toPlainText())
+        self.assertFalse(page.archive_list.signalsBlocked())
+        page.refresh()
+        self.assertEqual(page.archive_list.count(), 2)
+        self.assertNotIn("Недоступных копий", page.info.toPlainText())
+
+    def test_backup_and_restore_failures_keep_archive_and_current_database(self):
+        backup = paths.make_backup("manual")
+        page = BackupsTab()
+        self.addCleanup(page.close)
+        before = paths._logical_digest(paths.db_path())
+        with patch("src.uk728.backups_ui.make_backup", side_effect=OSError("synthetic disk full")), \
+             patch.object(QMessageBox, "warning") as warning:
+            page.backup_now()
+        warning.assert_called_once()
+        self.assertIn("synthetic disk full", warning.call_args.args[2])
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            page._confirm_restore(backup)
+        self.assertFalse((paths.data_dir() / ".restore_request.json").exists())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+             patch("src.uk728.backups_ui.stage_restore", side_effect=OSError("synthetic restore failure")), \
+             patch.object(QMessageBox, "warning") as warning:
+            page._confirm_restore(backup)
+        warning.assert_called_once()
+        self.assertIn("synthetic restore failure", warning.call_args.args[2])
+        self.assertEqual(paths._logical_digest(paths.db_path()), before)
+        self.assertTrue(backup.is_file())
+        self.assertFalse((paths.data_dir() / ".restore_request.json").exists())
 
     def test_table_keyboard_copy_paste_and_delegate_commit(self):
         table = CopyPasteTable(2, 2)
