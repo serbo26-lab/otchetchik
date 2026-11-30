@@ -170,19 +170,11 @@ class CategoriesTab(BaseTab):
         self._remember_form_state()
 
     def add_category(self):
-        if self.current_id and self.save() is False:
+        if self.current_id and self.save(refresh_after=False) is False:
             return
-        cid = db.execute(
-            "INSERT INTO work_categories(name, section, unit) VALUES(?,?,?)",
-            ("Новая категория", "", ""),
-        )
-        self.current_id = cid
-        self.refresh()
-        for i in range(self.list.count()):
-            if self.list.item(i).data(Qt.UserRole) == cid:
-                self.list.setCurrentRow(i); break
-        self.name.setFocus()
-        self.name.selectAll()
+        self._create_and_select(
+            lambda: db.execute("INSERT INTO work_categories(name, section, unit) VALUES(?,?,?)",
+                               ("Новая категория", "", "")), self.name)
 
     def delete_category(self):
         category_id = self.current_id
@@ -210,7 +202,7 @@ class CategoriesTab(BaseTab):
             self._loaded_subcategory_ids = set()
             self.update_form_state()
             self._remember_form_state()
-            self.refresh()
+            self._refresh_committed_form()
 
     def add_subcategory(self):
         if not self.current_id:
@@ -320,7 +312,7 @@ class CategoriesTab(BaseTab):
         self._remember_form_state()
         self.msg("Категории сохранены")
         if refresh_after:
-            self.refresh()
+            self._refresh_committed_form()
 
 
 class WorksTab(BaseTab):

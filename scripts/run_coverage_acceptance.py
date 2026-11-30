@@ -81,7 +81,12 @@ def write_summary(report, modules, failures, env):
         print(f"{entry['file']}:{entry['line']} {entry['name']}", flush=True)
     print(f"Line coverage: {report['totals']['percent_statements_covered']:.2f}%", flush=True)
     print(f"Branch coverage: {report['totals']['percent_branches_covered']:.2f}%", flush=True)
-    return int(bool(failures))
+    totals = report["totals"]
+    below_target = (totals["percent_statements_covered"] < 98
+                    or totals["percent_branches_covered"] < 95)
+    if below_target or missing:
+        print("Acceptance coverage targets not met.", flush=True)
+    return int(bool(failures or below_target or missing))
 
 
 

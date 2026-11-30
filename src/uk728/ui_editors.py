@@ -519,8 +519,6 @@ class BaseTab(QWidget):
     def _form_signature(self):
         """Non-invasive snapshot of a form; used to detect edits before changing records."""
         widgets = list(getattr(self, "form_widgets", []))
-        if self.__class__.__name__ == "TemplatesTab":
-            widgets.append(self.table)
         snapshot = []
         for widget in widgets:
             if isinstance(widget, QLineEdit):
@@ -572,6 +570,39 @@ class BaseTab(QWidget):
             return False
         self.current_id = selected_id
         return True
+
+    def _create_and_select(self, insert, focus_widget):
+        """Keep a previously saved editor intact on failed insertion.
+        
+        After a committed insertion a failed read must never bind an old
+        form to the newly allocated ID.
+        """
+        try:
+            ident = insert()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            return self._handle_save_error("Не удалось создать запись", exc)
+        self.current_id = ident
+        try:
+            self.refresh()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            self.current_id = None
+            self._clear_record_selection()
+            self.update_form_state()
+            self._remember_form_state()
+            self.msg(f"Запись создана, но список не обновлен: {exc}. Обновите список.")
+            return False
+        if self.current_id != ident:
+            return False
+        focus_widget.setFocus()
+        focus_widget.selectAll()
+        return True
+
+    def _refresh_committed_form(self):
+        """A successful commit cannot be undone by failure to reload the list."""
+        try:
+            self.refresh()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            self.msg(f"Данные сохранены, но список не обновлен: {exc}. Обновите список.")
 
     def _replace_record_list(self, records, make_item, *, auto_select=False):
         """Rebuild a list without transient selection events or stale binding."""

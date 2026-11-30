@@ -27,10 +27,11 @@ class StorageRefactoringTests(unittest.TestCase):
         )
         self.report = db.create_report(self.company, self.house, 2025)
 
-    def test_business_comparison_retains_tolerance_and_null_semantics(self):
+    def test_business_comparison_preserves_exact_real_values_and_null_semantics(self):
         keys = ("name", "cost", "position")
         old = {"name": None, "cost": 2.0, "position": 1}
-        self.assertTrue(same_business_data(old, {"name": "", "cost": "2.0000001", "position": 8}, keys))
+        self.assertTrue(same_business_data(old, {"name": "", "cost": "2.0", "position": 8}, keys))
+        self.assertFalse(same_business_data(old, {"name": "", "cost": "2.0000001", "position": 8}, keys))
         self.assertFalse(same_business_data(old, {"name": "", "cost": "2.00001", "position": 1}, keys))
         self.assertFalse(same_business_data(old, {"name": "", "cost": "invalid", "position": 1}, keys))
         self.assertFalse(same_business_data(old, {"name": "changed", "cost": 2, "position": 1}, keys))

@@ -203,8 +203,8 @@ def _check_sections(bundle, errors, warnings):
         counts[key] = len(entries)
         if key == "content" and not entries:
             warnings.append("В разделе 1 «Содержание» нет работ или услуг.")
-        if key == "financials" and not entries:
-            warnings.append("Не заполнены строки начислений и поступлений.")
+        if key == "financials" and {item.get("payer_type") for item in entries} != {"Собственники", "Наниматели"}:
+            warnings.append("Не заполнены все строки начислений и поступлений (собственники и наниматели).")
         _check_section_rows(section, key, entries, errors)
     return counts
 

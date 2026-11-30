@@ -14,8 +14,10 @@ COLUMNS = {
 def _same_field(a, b):
     if isinstance(a, (int, float)):
         try:
-            difference = abs(float(a or 0) - float(b or 0))
-            return isfinite(difference) and difference <= 0.000001
+            left, right = float(a or 0), float(b or 0)
+            # Both values already use SQLite REAL precision. An absolute
+            # tolerance here silently discards valid user edits.
+            return isfinite(left) and isfinite(right) and left == right
         except (TypeError, ValueError, OverflowError):
             return False
     return (a if a is not None else "") == (b if b is not None else "")

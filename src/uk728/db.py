@@ -337,6 +337,18 @@ def init_db() -> None:
             "ON houses(assistant_source_id) "
             "WHERE assistant_source_id IS NOT NULL"
         )
+        # Additive indexes only; no column or stored-value migration. These
+        # prevent full-table scans for each report in a bulk operation.
+        _execute_schema(conn, """
+            CREATE INDEX IF NOT EXISTS ix_houses_company ON houses(company_id, address);
+            CREATE INDEX IF NOT EXISTS ix_reports_company ON reports(company_id);
+            CREATE INDEX IF NOT EXISTS ix_reports_predecessor ON reports(house_id, year, period_end);
+            CREATE INDEX IF NOT EXISTS ix_work_categories_parent ON work_categories(parent_id, is_active, name);
+            CREATE INDEX IF NOT EXISTS ix_template_items_owner ON template_items(template_id, position, id);
+            CREATE INDEX IF NOT EXISTS ix_content_owner ON report_content_items(report_id, position, id);
+            CREATE INDEX IF NOT EXISTS ix_repair_owner ON report_repair_items(report_id, position, id);
+            CREATE INDEX IF NOT EXISTS ix_management_owner ON report_management_items(report_id, position, id);
+        """)
         for table in ("work_categories", "work_items", "template_items", "report_content_items", "report_management_items"):
             cols = _table_columns(conn, table)
             if "unit" in cols:

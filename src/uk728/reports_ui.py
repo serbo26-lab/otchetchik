@@ -439,7 +439,7 @@ class ReportsTab(BaseTab):
         self.status.currentIndexChanged.connect(self.schedule_autosave)
         self.notes.textChanged.connect(self.schedule_autosave)
         self.content_table.itemChanged.connect(lambda _item: self.schedule_autosave())
-        self.repair_table.itemChanged.connect(lambda _item: self.schedule_autosave())
+        self.repair_table.itemChanged.connect(self._on_repair_item_changed)
         self.management_table.itemChanged.connect(lambda _item: self.schedule_autosave())
         self.finance_table.itemChanged.connect(lambda _item: self.schedule_autosave())
         self.report_tabs.currentChanged.connect(self._on_report_section_changed)
@@ -1213,9 +1213,26 @@ class ReportsTab(BaseTab):
         if update_actual and self._valid_product_inputs(self.content_table, row, 4, 7):
             self._set_content_value_silent(row, 8, actual_cost)
 
+    def _mark_new_row_manual(self, table, item):
+        # A template row can be edited before it receives its SQLite ID.
+        # Once it has an ID the storage layer compares its saved values.
+        if self._loading_report or self._saving_report or item is None or item.column() < 2:
+            return
+        ident = table.item(item.row(), 0)
+        if ident is None or ident.text():
+            return
+        meta = ident.data(Qt.UserRole)
+        if isinstance(meta, dict) and not meta.get("is_manual", 1):
+            ident.setData(Qt.UserRole, {**meta, "is_manual": 1})
+
+    def _on_repair_item_changed(self, item):
+        self._mark_new_row_manual(self.repair_table, item)
+        self.schedule_autosave()
+
     def on_content_item_changed(self, item: QTableWidgetItem) -> None:
         if self._content_recalc_lock or item is None:
             return
+        self._mark_new_row_manual(self.content_table, item)
         row = item.row()
         col = item.column()
         # Автоматический пересчет официальных граф формы 728/пр:
@@ -1281,6 +1298,7 @@ class ReportsTab(BaseTab):
     def on_management_item_changed(self, item: QTableWidgetItem) -> None:
         if self._management_recalc_lock or item is None:
             return
+        self._mark_new_row_manual(self.management_table, item)
         if item.column() in (4, 5):
             self.recalc_management_row(item.row())
         self.schedule_autosave()
