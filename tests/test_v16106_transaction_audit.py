@@ -105,5 +105,29 @@ class TransactionAuditTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT name FROM sqlite_master").fetchall(), [])
 
 
+    def test_invalid_previous_balances_prevent_report_creation(self):
+        db.init_db()
+        company = db.execute("INSERT INTO companies(name) VALUES(?)", ("Учебная УО",))
+        house = db.execute("INSERT INTO houses(company_id,address) VALUES(?,?)",
+                           (company, "Учебный дом"))
+        previous = db.create_report(company, house, 2025)
+        for table, field in (("reports", "repair_end_balance"),
+                             ("report_financials", "debt_end")):
+            condition = "id=?" if table == "reports" else "report_id=?"
+            for invalid in ("invalid", float("inf"), float("-inf")):
+                with self.subTest(table=table, invalid=invalid):
+                    db.execute(f"UPDATE {table} SET {field}=? WHERE {condition}",
+                               (invalid, previous))
+                    before = paths._logical_digest(paths.db_path())
+                    with self.assertRaisesRegex(ValueError, "Некорректный остаток"):
+                        db.create_report(company, house, 2026)
+                    self.assertEqual(paths._logical_digest(paths.db_path()), before)
+            db.execute(f"UPDATE {table} SET {field}=? WHERE {condition}", (100, previous))
+        created = db.create_report(company, house, 2026)
+        bundle = db.load_report_bundle(created)
+        self.assertEqual(bundle["report"]["repair_start_balance"], 100)
+        self.assertEqual([row["debt_start"] for row in bundle["financials"]], [100, 100])
+
+
 if __name__ == "__main__":
     unittest.main()
