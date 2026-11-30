@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
 
 from src.uk728 import db, paths, report_signing, signatories, signing_store
 from src.uk728.act_image_dialog import ActImageDialog
@@ -85,3 +85,88 @@ class SigningWorkflowTests(unittest.TestCase):
         self.assertEqual(block["people"][1]["name"], report_signing.HIDDEN)
         self.assertIsNone(block["people"][1]["image"])
         self.assertEqual(block["stamp"]["settings"]["size_mm"], 35)
+
+
+    def test_signature_editor_rejects_selection_change(self):
+        second = signatories.save_local_signatory(
+            {"full_name": "Учебный второй руководитель", "basis_kind": "Устав",
+             "valid_from": "2025-01-01"}, company_id=self.company)
+        signing_store.save_signature(self.director, synthetic_image(), "first.png")
+        card = signatories.SignatoryListDialog(company_id=self.company)
+        self.addCleanup(card.close)
+        card.refresh(self.director)
+        original = signing_store.read_signature(self.director)
+
+        def switch_person(dialog):
+            card.refresh(second)
+            return QDialog.Accepted
+
+        with patch.object(ActImageDialog, "exec", new=switch_person), \
+             patch.object(QMessageBox, "warning") as warning:
+            card.signature_button.click()
+        warning.assert_called_once()
+        self.assertEqual(signing_store.read_signature(self.director), original)
+        self.assertEqual(signing_store.read_signature(second), {})
+
+    def test_signature_editor_rejects_concurrent_replacement(self):
+        signing_store.save_signature(self.director, synthetic_image(), "first.png")
+        card = signatories.SignatoryListDialog(company_id=self.company)
+        self.addCleanup(card.close)
+
+        def update_externally(dialog):
+            signing_store.save_signature(self.director, synthetic_image(), "new.png")
+            return QDialog.Accepted
+
+        with patch.object(ActImageDialog, "exec", new=update_externally), \
+             patch.object(QMessageBox, "warning") as warning:
+            card.signature_button.click()
+        warning.assert_called_once()
+        self.assertEqual(signing_store.read_signature(self.director)["name"], "new.png")
+
+    def test_remove_image_rejects_change_during_confirmation(self):
+        signing_store.save_signature(self.director, synthetic_image(), "first.png")
+        card = signatories.SignatoryListDialog(company_id=self.company)
+        self.addCleanup(card.close)
+
+        def update_externally(*args):
+            signing_store.save_signature(self.director, synthetic_image(), "new.png")
+            return QMessageBox.Yes
+
+        with patch.object(QMessageBox, "question", side_effect=update_externally), \
+             patch.object(QMessageBox, "warning") as warning:
+            card.remove_signature_button.click()
+        warning.assert_called_once()
+        self.assertEqual(signing_store.read_signature(self.director)["name"], "new.png")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            card.remove_signature_button.click()
+        self.assertEqual(signing_store.read_signature(self.director), {})
+
+    def test_stamp_removal_rejects_newer_settings(self):
+        signing_store.save_options(self.company, stamp=synthetic_image(), stamp_name="first.png")
+        card = signatories.SignatoryListDialog(company_id=self.company)
+        self.addCleanup(card.close)
+
+        def update_externally(*args):
+            signing_store.save_options(self.company, stamp_name="new.png")
+            return QMessageBox.Yes
+
+        with patch.object(QMessageBox, "question", side_effect=update_externally), \
+             patch.object(QMessageBox, "warning") as warning:
+            card.remove_stamp_button.click()
+        warning.assert_called_once()
+        self.assertEqual(signing_store.read_options(self.company)["stamp_name"], "new.png")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            card.remove_stamp_button.click()
+        self.assertIsNone(signing_store.read_options(self.company)["stamp"])
+
+    def test_remove_report_signing_cancel_and_confirm(self):
+        before = report_signing.save_selection(self.report, "2025-12-31", [self.director])
+        dialog = ReportSigningDialog(self.report)
+        self.addCleanup(dialog.close)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            dialog._remove()
+        self.assertEqual(report_signing.read_snapshot(self.report), before)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            dialog._remove()
+        self.assertEqual(dialog.result(), QDialog.Accepted)
+        self.assertEqual(report_signing.read_snapshot(self.report), {})
