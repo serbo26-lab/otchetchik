@@ -38,17 +38,28 @@ def record_id(value: Any, *, allow_empty: bool = False) -> int:
     return result
 
 
-def validate_claim_counts(claims: dict) -> None:
+def claim_count(value: Any) -> int:
     """Keep saved counts within the same exact integer range as the editor."""
+    message = "Претензионная работа: требуется целое неотрицательное количество."
+    try:
+        amount = Decimal(str(0 if value is None or value == "" else value))
+    except (InvalidOperation, ValueError):
+        raise ValueError(message) from None
+    if (not amount.is_finite() or not 0 <= amount <= 2**53 - 1
+            or amount != amount.to_integral_value()):
+        raise ValueError(message)
+    return int(amount)
+
+
+def validate_claim_counts(claims: dict) -> None:
     for field in ("pretensions_count", "lawsuits_count"):
-        value = claims.get(field, 0)
-        try:
-            amount = Decimal(str(0 if value is None or value == "" else value))
-        except (InvalidOperation, ValueError):
-            raise ValueError("Претензионная работа: требуется целое неотрицательное количество.") from None
-        if (not amount.is_finite() or not 0 <= amount <= 2**53 - 1
-                or amount != amount.to_integral_value()):
-            raise ValueError("Претензионная работа: требуется целое неотрицательное количество.")
+        claim_count(claims.get(field, 0))
+
+
+def validate_xlsx_text(value: Any) -> None:
+    """openpyxl truncates oversized strings silently; refuse instead."""
+    if isinstance(value, str) and len(value.encode("utf-16-le")) // 2 > 32767:
+        raise ValueError("Текст превышает ограничение Excel (32767 символов). Сократите текст или выберите другой формат.")
 
 
 def finite_total(values: Iterable[Any]) -> float:
@@ -86,7 +97,7 @@ def balance_text(value: Any) -> str:
 
 
 def parse_date(value: str | None) -> date | None:
-    if not value:
+    if not isinstance(value, str) or not value:
         return None
     value = value.strip()
     for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
@@ -121,5 +132,5 @@ def full_year_period(year: int) -> tuple[str, str]:
 
 def is_full_year(year: int, start: str | None, end: str | None) -> bool:
     a, b = full_year_period(year)
-    return (start or "") == a and (end or "") == b
+    return iso_date(start) == a and iso_date(end) == b
 

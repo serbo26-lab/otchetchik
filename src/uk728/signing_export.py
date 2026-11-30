@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw
 from .act_images import (SIGNATURE_HEIGHT_MM, SIGNATURE_LINE_MM, SIGNATURE_WIDTH_MM,
                          fitted_size, image_png, prepare_act_image, signature_placement)
 from .report_signing import public_block, verify_snapshot
-from .utils import format_date
+from .utils import format_date, validate_xlsx_text
 
 BLOCK_TITLE = "Дополнительные реквизиты подписантов"
 DPI = 300
@@ -77,6 +77,7 @@ def append_excel(ws, row, bundle):
     from openpyxl.styles import Alignment
 
     for text, image in signing_elements(bundle):
+        validate_xlsx_text(text)
         ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=8)
         cell = ws.cell(row, 1, text)
         cell.data_type = "s"

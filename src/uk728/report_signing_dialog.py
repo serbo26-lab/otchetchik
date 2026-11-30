@@ -10,6 +10,16 @@ from . import db, report_signing, signing_store
 from .utils import format_date
 
 
+def _editor_snapshot(previous):
+    if previous == {}:
+        return {}
+    try:
+        report_signing._validate_public_snapshot(previous)
+    except ValueError:
+        return {}
+    return previous
+
+
 class ReportSigningDialog(QDialog):
     def __init__(self, report_id, parent=None):
         super().__init__(parent)
@@ -18,6 +28,8 @@ class ReportSigningDialog(QDialog):
         self.report = bundle["report"]
         self.context = report_signing.report_context(self.report)
         self.previous = report_signing.read_snapshot(report_id)
+        saved_snapshot = _editor_snapshot(self.previous)
+        invalid_snapshot = self.previous != {} and not saved_snapshot
         self.setWindowTitle("Подписанты отчета")
         self.resize(690, 520)
         root = QVBoxLayout(self)
@@ -25,15 +37,20 @@ class ReportSigningDialog(QDialog):
                       "Сохранение реквизитов не означает юридического подписания отчета.")
         hint.setWordWrap(True)
         root.addWidget(hint)
-        if self.previous:
-            saved = QLabel(f"Сохраненный снимок: {format_date(self.previous['date'])}, "
-                           f"лиц: {len(self.previous['people'])}. При повторной выгрузке "
+        if invalid_snapshot:
+            saved = QLabel("Сохраненные реквизиты повреждены. Выберите подписантов заново "
+                           "либо уберите дополнительный блок. До исправления выгрузка недоступна.")
+            saved.setWordWrap(True)
+            root.addWidget(saved)
+        elif saved_snapshot:
+            saved = QLabel(f"Сохраненный снимок: {format_date(saved_snapshot['date'])}, "
+                           f"лиц: {len(saved_snapshot['people'])}. При повторной выгрузке "
                            "используются сохраненные данные и изображения, а не текущие карточки. "
                            "Сохранение здесь явно заменяет снимок.")
             saved.setWordWrap(True)
             root.addWidget(saved)
         root.addWidget(QLabel("Дата подписания (ДД.ММ.ГГГГ)"))
-        self.date = QLineEdit(format_date(self.previous.get("date") or self.report["publish_date"]
+        self.date = QLineEdit(format_date(saved_snapshot.get("date") or self.report["publish_date"]
                                           or self.report["period_end"]))
         root.addWidget(self.date)
         self.list = QListWidget()
@@ -44,10 +61,12 @@ class ReportSigningDialog(QDialog):
         for key, label in report_signing.PRIVACY_MODES.items():
             self.privacy.addItem(label, key)
         default = "house_mark" if options["customer_signature_placeholder"] else "full"
-        self.privacy.setCurrentIndex(self.privacy.findData(self.previous.get("privacy", default)))
+        if invalid_snapshot:
+            default = "all_identity"
+        self.privacy.setCurrentIndex(self.privacy.findData(saved_snapshot.get("privacy", default)))
         root.addWidget(self.privacy)
         self.images = QCheckBox("Вставить сохраненные изображения подписей и печати в отчет")
-        self.images.setChecked(bool(self.previous.get("insert_images", False)))
+        self.images.setChecked(saved_snapshot.get("insert_images", False))
         if options["insert_images"] and not self.previous:
             self.images.setToolTip("В настройках УО включена вставка изображений. Подтвердите ее для этого отчета.")
         root.addWidget(self.images)
@@ -66,13 +85,15 @@ class ReportSigningDialog(QDialog):
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
         remove = QPushButton("Убрать блок подписантов из отчета")
-        remove.setEnabled(bool(self.previous))
+        remove.setEnabled(self.previous != {})
         remove.clicked.connect(self._remove)
         root.addWidget(remove)
         root.addWidget(buttons)
         self.date.editingFinished.connect(self._refresh)
         self.list.itemChanged.connect(self._update_save)
-        self._refresh({p["id"] for p in self.previous.get("people", [])})
+        selected = {p["id"] for p in saved_snapshot.get("people", [])
+                    if type(p.get("id")) is int}
+        self._refresh(selected)
 
     def _selected(self):
         return [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())

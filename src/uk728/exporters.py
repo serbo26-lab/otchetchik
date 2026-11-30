@@ -11,7 +11,10 @@ from .db import load_report_bundle
 from .report_review import validate_export_numbers
 from .signing_export import append_excel, append_pdf, append_word
 from .paths import export_dir, safe_filename
-from .utils import balance_text, finite_total, format_date, is_full_year, money, record_id, to_float, validate_claim_counts
+from .utils import (
+    balance_text, claim_count, finite_total, format_date, is_full_year, money,
+    record_id, to_float, validate_claim_counts, validate_xlsx_text,
+)
 
 OWNER_PAYER_TYPE = "Собственники"
 REPORT_TITLE = "ОТЧЕТ"
@@ -234,6 +237,24 @@ def _word_table(doc, headers, rows):
             row[i].text = str(value)
 
 
+def _xlsx_cell(ws, row, column, value):
+    validate_xlsx_text(value)
+    # Excel stores only 15 significant decimal digits exactly.
+    if type(value) is int and abs(value) >= 10**15:
+        value = str(value)
+    cell = ws.cell(row, column, value)
+    if isinstance(value, str):
+        # Includes formula-like strings and Excel's reserved error tokens.
+        cell.data_type = "s"
+    return cell
+
+
+def _claims_row(bundle):
+    claims = bundle.get("claims") or {}
+    return [1, claim_count(claims.get("pretensions_count")),
+            claim_count(claims.get("lawsuits_count")), money(claims.get("recovered_amount"))]
+
+
 def _write_xlsx_table(ws, r, headers, data, widths_count, styles):
     from openpyxl.styles import Alignment
     from openpyxl.utils import get_column_letter
@@ -250,10 +271,7 @@ def _write_xlsx_table(ws, r, headers, data, widths_count, styles):
     r += 1
     for row_data in data:
         for c, value in enumerate(row_data, 1):
-            cell = ws.cell(r, c, value)
-            if isinstance(value, str) and value.startswith("="):
-                # User-entered text is data, not an Excel formula.
-                cell.data_type = "s"
+            cell = _xlsx_cell(ws, r, c, value)
             cell.font = normal
             cell.border = border
             cell.alignment = Alignment(wrap_text=True, vertical="top")
@@ -320,9 +338,7 @@ def export_xlsx(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path
     def merge_text(text: str, size: int = 10, is_bold: bool = False, rows: int = 1):
         nonlocal r
         ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=8)
-        cell = ws.cell(r, 1, text)
-        if text.startswith("="):
-            cell.data_type = "s"
+        cell = _xlsx_cell(ws, r, 1, text)
         cell.font = Font(name="Arial", size=size, bold=is_bold)
         cell.alignment = Alignment(wrap_text=True, horizontal="center", vertical="center")
         ws.row_dimensions[r].height = _row_height([text], [124], minimum=max(18, 15 * rows))
@@ -377,8 +393,7 @@ def export_xlsx(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path
     r += 1
 
     section(CLAIMS_HEADING)
-    claims = bundle["claims"] or {}
-    table(CLAIMS_HEADERS, [[1, claims.get("pretensions_count", 0), claims.get("lawsuits_count", 0), money(claims.get("recovered_amount", 0))]], 4)
+    table(CLAIMS_HEADERS, [_claims_row(bundle)], 4)
     r += 1
 
     section(FINANCIAL_HEADING)
@@ -456,9 +471,7 @@ def export_docx(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path
     p(f"{money(_management_cost(bundle))} руб.")
 
     p(CLAIMS_HEADING, True)
-    claims = bundle["claims"] or {}
-    _word_table(doc, CLAIMS_HEADERS, [[1, claims.get("pretensions_count", 0),
-                claims.get("lawsuits_count", 0), money(claims.get("recovered_amount", 0))]])
+    _word_table(doc, CLAIMS_HEADERS, [_claims_row(bundle)])
 
     p(FINANCIAL_HEADING, True)
     _word_table(doc, FINANCIAL_HEADERS, _financial_table_rows(bundle))
@@ -528,8 +541,7 @@ def export_pdf(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
     elems.extend([paragraph(MANAGEMENT_HEADING, section), paragraph(f"{money(_management_cost(bundle))} руб.")])
 
     elems.append(paragraph(CLAIMS_HEADING, section))
-    claims = bundle["claims"] or {}
-    add_table([CLAIMS_HEADERS, [1, claims.get("pretensions_count", 0), claims.get("lawsuits_count", 0), money(claims.get("recovered_amount", 0))]], [12*mm, 50*mm, 74*mm, 50*mm])
+    add_table([CLAIMS_HEADERS, _claims_row(bundle)], [12*mm, 50*mm, 74*mm, 50*mm])
 
     elems.append(paragraph(FINANCIAL_HEADING, section))
     data = [FINANCIAL_HEADERS] + _financial_table_rows(bundle)

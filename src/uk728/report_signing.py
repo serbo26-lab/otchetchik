@@ -6,7 +6,7 @@ import json
 from contextlib import closing
 
 from . import db, signing_store
-from .utils import iso_date, parse_date
+from .utils import iso_date, parse_date, record_id
 
 PRIVACY_MODES = {
     "full": "Полные реквизиты",
@@ -57,7 +57,7 @@ def read_snapshot(report_id, conn=None):
         with closing(db.connect()) as connection:
             return read_snapshot(report_id, connection)
     row = conn.execute("SELECT snapshot_json FROM report_signing WHERE report_id=?", (report_id,)).fetchone()
-    return json.loads(row[0]) if row else {}
+    return db.decode_signing_snapshot(row[0]) if row else {}
 
 
 def report_context(report):
@@ -161,7 +161,7 @@ def save_selection(report_id, signing_date, selected_ids, *, expected_context=No
     day = iso_date(signing_date)
     if not day:
         raise ValueError("Укажите корректную дату подписания.")
-    ids = list(dict.fromkeys(selected_ids))
+    ids = list(dict.fromkeys(record_id(ident) for ident in selected_ids))
     if not ids:
         raise ValueError("Выберите хотя бы одного подписанта.")
     with closing(db.connect()) as conn, conn:

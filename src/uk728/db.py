@@ -546,6 +546,17 @@ def read_report_editor_snapshot(conn, report_id: int) -> dict[str, Any]:
     }
 
 
+def decode_signing_snapshot(raw):
+    """Preserve malformed saved data for conflict detection and explicit repair."""
+    try:
+        snapshot = json.loads(raw)
+    except (ValueError, TypeError):
+        return {"invalid_snapshot": raw}
+    if snapshot is None:
+        return {"invalid_snapshot": raw}
+    return snapshot
+
+
 def load_report_bundle(report_id: int) -> dict[str, Any]:
     """Read all report sections from one SQLite snapshot."""
     with closing(connect()) as conn:
@@ -566,7 +577,7 @@ def load_report_bundle(report_id: int) -> dict[str, Any]:
         ).fetchone()
         signing = conn.execute("SELECT snapshot_json FROM report_signing WHERE report_id=?", (report_id,)).fetchone()
         if signing:
-            snapshot["signing"] = json.loads(signing[0])
+            snapshot["signing"] = decode_signing_snapshot(signing[0])
         return {
             **snapshot,
             "company": dict(company) if company else {},
