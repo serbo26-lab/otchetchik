@@ -142,7 +142,10 @@ class MainWindow(QMainWindow):
         self.context_timer.start(1500)
         self.refresh_context()
         self._layout_compact = None
-        QTimer.singleShot(0, self._update_responsive_layout)
+        self._layout_timer = QTimer(self)
+        self._layout_timer.setSingleShot(True)
+        self._layout_timer.timeout.connect(self._update_responsive_layout)
+        self._layout_timer.start(0)
         self.statusBar().showMessage("Готово")
 
     def resizeEvent(self, event):
