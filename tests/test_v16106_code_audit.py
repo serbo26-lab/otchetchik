@@ -93,7 +93,7 @@ class AuditStorageTests(unittest.TestCase):
             with self.subTest(year=year):
                 folder = paths.export_dir("Учебная УО", year, "Учебный дом")
                 self.assertTrue(folder.resolve().is_relative_to(root))
-                self.assertEqual(folder.parent.parent.parent, root)
+                self.assertEqual(folder.parent.parent.parent.resolve(), root)
 
     def test_backup_rotation_survives_disappearing_archive_entry(self):
         db.execute("INSERT INTO companies(name) VALUES(?)", ("Учебная запись",))
