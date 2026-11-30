@@ -32,6 +32,7 @@ PERSON_FIELDS = (
 DATE_FIELDS = ("basis_date", "valid_from", "valid_to")
 
 UNSPECIFIED_LABEL = "Не указано"
+DELETE_ERROR_TITLE = "Не удалось удалить"
 
 
 def _normalize(values: dict, *, organization: bool) -> dict:
@@ -415,7 +416,9 @@ class SignatoryListDialog(QDialog):
 
     def _image_target(self, kind):
         person = self._selected()
-        return self.company_id if kind == "stamp" else person["id"] if person else None
+        if kind == "stamp":
+            return self.company_id
+        return person["id"] if person else None
 
     def _expected_image(self, kind, target):
         if kind == "stamp":
@@ -469,7 +472,7 @@ class SignatoryListDialog(QDialog):
         try:
             expected = self._expected_image(kind, target)
         except (ValueError, sqlite3.DatabaseError) as exc:
-            QMessageBox.warning(self, "Не удалось удалить", str(exc))
+            QMessageBox.warning(self, DELETE_ERROR_TITLE, str(exc))
             return
         if QMessageBox.question(self, "Удаление изображения",
                                 "Удалить изображение для новых отчетов?",
@@ -483,7 +486,7 @@ class SignatoryListDialog(QDialog):
                 signing_store.save_signature(target, None, expected=expected)
             self._update_image_actions()
         except (ValueError, sqlite3.DatabaseError) as exc:
-            QMessageBox.warning(self, "Не удалось удалить", str(exc))
+            QMessageBox.warning(self, DELETE_ERROR_TITLE, str(exc))
 
     def _update_image_actions(self):
         record = self._selected()
@@ -579,6 +582,6 @@ class SignatoryListDialog(QDialog):
         try:
             delete_local_signatory(record["id"], **self._owner())
         except (sqlite3.DatabaseError, ValueError, OSError, RuntimeError) as exc:
-            QMessageBox.warning(self, "Не удалось удалить", str(exc))
+            QMessageBox.warning(self, DELETE_ERROR_TITLE, str(exc))
             return
         self.refresh()
