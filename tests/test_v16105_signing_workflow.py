@@ -170,3 +170,97 @@ class SigningWorkflowTests(unittest.TestCase):
             dialog._remove()
         self.assertEqual(dialog.result(), QDialog.Accepted)
         self.assertEqual(report_signing.read_snapshot(self.report), {})
+
+
+    def test_person_dialog_add_edit_delete_lifecycle(self):
+        card = signatories.SignatoryListDialog(house_id=self.house)
+        self.addCleanup(card.close)
+
+        def add_person(editor):
+            editor.fields["full_name"].setText("Учебный второй представитель")
+            editor._save()
+            return editor.result()
+
+        with patch.object(signatories.PersonEditor, "exec", new=add_person):
+            card.add_person()
+        records = signatories.list_signatories(house_id=self.house)
+        self.assertEqual(len(records), 2)
+        added = card._selected()["id"]
+        self.assertNotEqual(added, self.resident)
+
+        def edit_person(editor):
+            editor.fields["premises"].setText("Учебное помещение")
+            editor._save()
+            return editor.result()
+
+        with patch.object(signatories.PersonEditor, "exec", new=edit_person):
+            card.edit_button.click()
+        self.assertEqual(card._selected()["premises"], "Учебное помещение")
+        self.assertEqual(card._selected()["id"], added)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            card.delete_button.click()
+        self.assertEqual(len(signatories.list_signatories(house_id=self.house)), 2)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            card.delete_button.click()
+        self.assertEqual([r["id"] for r in signatories.list_signatories(house_id=self.house)],
+                         [self.resident])
+
+    def test_stale_person_editor_cannot_overwrite_external_edit(self):
+        card = signatories.SignatoryListDialog(house_id=self.house)
+        self.addCleanup(card.close)
+
+        def concurrent_edit(editor):
+            signatories.save_local_signatory(
+                {"full_name": "Учебное новое имя"}, house_id=self.house, existing_id=self.resident)
+            editor.fields["full_name"].setText("Учебное устаревшее имя")
+            editor._save()
+            self.assertNotEqual(editor.result(), QDialog.Accepted)
+            self.assertEqual(editor.fields["full_name"].text(), "Учебное устаревшее имя")
+            return QDialog.Rejected
+
+        with patch.object(signatories.PersonEditor, "exec", new=concurrent_edit), \
+             patch.object(QMessageBox, "warning") as warning:
+            card.edit_button.click()
+        warning.assert_called_once()
+        self.assertEqual(signatories.list_signatories(house_id=self.house)[0]["full_name"],
+                         "Учебное новое имя")
+
+    def test_stale_person_delete_is_rejected_after_confirmation(self):
+        card = signatories.SignatoryListDialog(house_id=self.house)
+        self.addCleanup(card.close)
+
+        def concurrent_edit(*args):
+            signatories.save_local_signatory(
+                {"full_name": "Учебное новое имя"}, house_id=self.house, existing_id=self.resident)
+            return QMessageBox.Yes
+
+        with patch.object(QMessageBox, "question", side_effect=concurrent_edit), \
+             patch.object(QMessageBox, "warning") as warning:
+            card.delete_button.click()
+        warning.assert_called_once()
+        self.assertEqual(signatories.list_signatories(house_id=self.house)[0]["full_name"],
+                         "Учебное новое имя")
+        card.refresh()
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            card.delete_button.click()
+        self.assertEqual(signatories.list_signatories(house_id=self.house), [])
+
+    def test_imported_person_dialog_is_readonly_and_cannot_delete(self):
+        db.execute("UPDATE signatories SET assistant_source_id=? WHERE id=?",
+                   ("synthetic-source-person", self.resident))
+        card = signatories.SignatoryListDialog(house_id=self.house)
+        self.addCleanup(card.close)
+
+        def inspect_person(editor):
+            self.assertTrue(editor.readonly)
+            self.assertFalse(editor.fields["full_name"].isEnabled())
+            self.assertIsNone(editor.persist)
+            return QDialog.Rejected
+
+        self.assertFalse(card.delete_button.isEnabled())
+        with patch.object(signatories.PersonEditor, "exec", new=inspect_person):
+            card.edit_button.click()
+        with patch.object(QMessageBox, "question") as question:
+            card.delete_selected()
+        question.assert_not_called()
+        self.assertEqual(signatories.list_signatories(house_id=self.house)[0]["id"], self.resident)
