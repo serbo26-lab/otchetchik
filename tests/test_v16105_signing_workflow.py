@@ -3,6 +3,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tempfile
+import sqlite3
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -38,6 +39,33 @@ class SigningWorkflowTests(unittest.TestCase):
             company_id=self.company)
         self.resident = signatories.save_local_signatory(
             {"full_name":"Учебный представитель"}, house_id=self.house)
+
+    def test_signing_refresh_error_disables_save_and_recovers(self):
+        dialog = ReportSigningDialog(self.report)
+        self.addCleanup(dialog.close)
+        dialog.list.item(0).setCheckState(Qt.Checked)
+        self.assertTrue(dialog.save_button.isEnabled())
+        before = report_signing.read_snapshot(self.report)
+        with patch.object(report_signing, "available_people",
+                          side_effect=sqlite3.OperationalError("synthetic busy")):
+            dialog._refresh()
+        self.assertIn("synthetic busy", dialog.status.text())
+        self.assertEqual(dialog.list.count(), 0)
+        self.assertFalse(dialog.save_button.isEnabled())
+        self.assertEqual(report_signing.read_snapshot(self.report), before)
+        dialog._refresh()
+        self.assertEqual(dialog.list.count(), 2)
+        dialog.list.item(0).setCheckState(Qt.Checked)
+        self.assertTrue(dialog.save_button.isEnabled())
+
+    def test_corrupt_signatory_card_cannot_be_saved_to_report(self):
+        before = report_signing.read_snapshot(self.report)
+        for data in ("[]", '{"full_name":42}', '{"full_name":""}'):
+            with self.subTest(data=data):
+                db.execute("UPDATE signatories SET data_json=? WHERE id=?", (data, self.director))
+                with self.assertRaisesRegex(ValueError, "Некорректная карточка"):
+                    report_signing.save_selection(self.report, "2025-12-31", [self.director])
+                self.assertEqual(report_signing.read_snapshot(self.report), before)
 
     def test_card_image_workflow_and_report_dialog(self):
         source = self.root / "synthetic.png"
