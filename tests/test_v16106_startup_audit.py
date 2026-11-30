@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+from PySide6.QtCore import QLockFile
 from PySide6.QtWidgets import QMessageBox
 
 from src.uk728 import app, db, paths
@@ -97,6 +98,31 @@ class StartupAuditTests(unittest.TestCase):
             self.assertEqual(app.main(), 0)
         sync.assert_called_once_with()
         self.assertIn(str(protected), notice.call_args.args[2])
+
+
+    def test_second_instance_never_opens_database_or_restores(self):
+        lock = QLockFile(str(paths.data_dir() / ".reporter.lock"))
+        lock.setStaleLockTime(0)
+        self.assertTrue(lock.tryLock(0))
+        self.addCleanup(lock.unlock)
+        with patch.object(app, "apply_pending_restore") as restore, \
+             patch.object(db, "init_db") as init, patch.object(QMessageBox, "critical") as critical:
+            self.assertEqual(app.main(), 1)
+        restore.assert_not_called()
+        init.assert_not_called()
+        app.MainWindow.assert_not_called()
+        self.assertIn("Закройте другой экземпляр", critical.call_args.args[2])
+
+    def test_lock_is_released_after_startup_failure_and_normal_exit(self):
+        with patch.object(app, "apply_pending_restore", side_effect=ValueError("synthetic failure")), \
+             patch.object(QMessageBox, "critical"):
+            self.assertEqual(app.main(), 1)
+        with patch.object(app.assistant_source, "configured_source_path",
+                          return_value=self.root / "missing.db"):
+            self.assertEqual(app.main(), 0)
+        lock = QLockFile(str(paths.data_dir() / ".reporter.lock"))
+        self.assertTrue(lock.tryLock(0))
+        lock.unlock()
 
 
 class ApplicationHookTests(unittest.TestCase):
