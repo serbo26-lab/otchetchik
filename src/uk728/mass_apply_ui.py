@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
@@ -422,7 +423,7 @@ class MassApplyTab(BaseTab):
     def preview(self):
         self.mark_dirty()
         try:
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute("BEGIN")
                 plan = build_mass_plan(conn, self._inputs())
         except (ValueError, OSError, sqlite3.Error) as exc:
@@ -504,7 +505,9 @@ class MassApplyTab(BaseTab):
             # previous values. Require a verified pre-change snapshot.
             if make_backup("before_mass_apply") is None:
                 raise RuntimeError("Не удалось создать резервную копию перед записью.")
-            with connect() as conn:
+            if self._preview_dirty or self._preview_plan is not plan:
+                raise MassOutdatedPreview("Условия изменились. Выполните новый предпросмотр.")
+            with closing(connect()) as conn, conn:
                 result = apply_mass_plan(conn, plan)
         except MassOutdatedPreview as exc:
             self.mark_dirty()

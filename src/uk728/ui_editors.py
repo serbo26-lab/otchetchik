@@ -644,6 +644,7 @@ class BaseTab(QWidget):
         return result
 
     def _offer_conflict_reload(self):
+        target = (getattr(self, "current_id", None), self._form_signature())
         answer = QMessageBox.question(
             self, "Данные изменились",
             f"{self._manual_conflict}\n\nЗагрузить актуальные данные? "
@@ -652,6 +653,9 @@ class BaseTab(QWidget):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if answer != QMessageBox.Yes:
+            return
+        if target != (getattr(self, "current_id", None), self._form_signature()):
+            self.msg("Запись или введенные данные изменились. Повторите сохранение.")
             return
         previous = getattr(self, "_form_snapshot", None)
         self._remember_form_state()

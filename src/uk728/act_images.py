@@ -12,6 +12,18 @@ SIGNATURE_HEIGHT_MM = 26
 SIGNATURE_LINE_MM = 8
 
 
+def _normalize_crop(crop):
+    try:
+        if not isinstance(crop, (tuple, list)):
+            raise ValueError
+        left, top, right, bottom = map(float, crop)
+        if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
+            raise ValueError
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("Выберите область изображения заново.") from exc
+    return [left, top, right, bottom]
+
+
 def normalize_image_settings(settings=None, *, kind):
     if kind not in {"signature", "stamp"}:
         raise ValueError("Неизвестный вид изображения.")
@@ -29,22 +41,14 @@ def normalize_image_settings(settings=None, *, kind):
             raise ValueError("Размер или смещение изображения вне допустимых границ.")
         return value
 
-    crop = settings.get("crop", [0, 0, 1, 1])
-    try:
-        if not isinstance(crop, (tuple, list)):
-            raise ValueError
-        left, top, right, bottom = map(float, crop)
-        if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
-            raise ValueError
-    except (ValueError, TypeError, OverflowError) as exc:
-        raise ValueError("Выберите область изображения заново.") from exc
+    crop = _normalize_crop(settings.get("crop", [0, 0, 1, 1]))
     rotation = settings.get("rotation", 0)
     if type(rotation) is not int or rotation not in (0, 90, 180, 270):
         raise ValueError("Поворот должен быть кратен 90°.")
     remove = settings.get("remove_background", True)
     if type(remove) not in (bool, int) or remove not in (0, 1):
         raise ValueError("Некорректная настройка удаления фона.")
-    result = {"crop": [left, top, right, bottom], "rotation": rotation,
+    result = {"crop": crop, "rotation": rotation,
               "remove_background": bool(remove)}
     if kind == "stamp":
         result["size_mm"] = number("size_mm", 40, 10, 50)

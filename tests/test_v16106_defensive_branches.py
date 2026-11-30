@@ -93,9 +93,10 @@ class BoundaryBranchTests(unittest.TestCase):
         opened = Mock()
         opened.__enter__ = Mock(return_value=fake)
         opened.__exit__ = Mock(return_value=False)
+        content = ink_image()
         with patch.object(act_images.Image, "open", return_value=opened):
             with self.assertRaisesRegex(ValueError, "8000"):
-                act_images.decode_act_image(ink_image())
+                act_images.decode_act_image(content)
 
     def test_image_oversized_file_rejected_before_read(self):
         with TemporaryDirectory() as directory:
@@ -109,8 +110,9 @@ class BoundaryBranchTests(unittest.TestCase):
         white = Image.new("RGB", (8, 8), "white")
         stream = BytesIO()
         white.save(stream, format="PNG")
+        content = stream.getvalue()
         with self.assertRaisesRegex(ValueError, "нет видимой"):
-            act_images.prepare_act_image(stream.getvalue(), kind="signature")
+            act_images.prepare_act_image(content, kind="signature")
 
     def test_bulk_localized_nonbreaking_space(self):
         self.assertEqual(bulk.amount("1\xa0200,50", "Ставка"), Decimal("1200.50"))
@@ -385,8 +387,9 @@ class StorageBranchTests(unittest.TestCase):
 
     def test_signing_options_nonexistent_owner_never_writes(self):
         before = self._digest()
+        content = ink_image()
         with self.assertRaises(ValueError):
-            signing_store.save_signature(999999, ink_image())
+            signing_store.save_signature(999999, content)
         self.assertEqual(self._digest(), before)
 
     def test_signing_empty_selection_and_invalid_date(self):

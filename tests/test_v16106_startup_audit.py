@@ -87,7 +87,7 @@ class StartupAuditTests(unittest.TestCase):
         source.touch()
         protected = self.root / "protected.db"
 
-        def immediate(_delay, callback):
+        def immediate(_delay, _context, callback):
             callback()
 
         with patch.object(app, "apply_pending_restore", return_value=protected), \

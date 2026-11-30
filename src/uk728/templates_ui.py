@@ -260,7 +260,11 @@ class TemplatesTab(BaseTab):
                 self.table.focus_cell(row_index, 2)
                 self.table.selectRow(row_index)
                 return
-        r = db.row("SELECT * FROM work_items WHERE id=? AND is_active=1", (wid,))
+        try:
+            r = db.row("SELECT * FROM work_items WHERE id=? AND is_active=1", (wid,))
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            QMessageBox.warning(self, "Работа недоступна", str(exc))
+            return
         if not r or normalize_section(r["category"], "") != normalize_section(self.category.currentText(), ""):
             QMessageBox.warning(self, "Раздел шаблона", "Работа не соответствует разделу выбранного шаблона.")
             return
@@ -279,24 +283,29 @@ class TemplatesTab(BaseTab):
                     QMessageBox.warning(self, "Проверьте числа", problem)
                     self.table.focus_cell(index, column)
                     return False
-            try:
-                record_id(self.table.value(index, 0), allow_empty=True)
-                wid = record_id(self.table.value(index, 1), allow_empty=True)
-            except ValueError as exc:
-                QMessageBox.warning(self, "Проверьте шаблон", f"Строка {index + 1}: {exc}")
-                self.table.focus_cell(index, 2)
+            if not self._validate_template_reference(index, section):
                 return False
-            if not wid:
-                continue  # Retained legacy row with no active work ID.
-            work = db.row("SELECT category FROM work_items WHERE id=?", (wid,))
-            if work and normalize_section(work["category"], "") != section:
-                QMessageBox.warning(
-                    self, "Несоответствие шаблона",
-                    f"Работа в строке {index + 1} относится к другому разделу. "
-                    "Исправьте состав шаблона или верните прежний раздел.",
-                )
-                self.table.focus_cell(index, 2)
-                return False
+        return True
+
+    def _validate_template_reference(self, index, section):
+        try:
+            record_id(self.table.value(index, 0), allow_empty=True)
+            wid = record_id(self.table.value(index, 1), allow_empty=True)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Проверьте шаблон", f"Строка {index + 1}: {exc}")
+            self.table.focus_cell(index, 2)
+            return False
+        if not wid:
+            return True  # Retained legacy row with no active work ID.
+        work = db.row("SELECT category FROM work_items WHERE id=?", (wid,))
+        if work and normalize_section(work["category"], "") != section:
+            QMessageBox.warning(
+                self, "Несоответствие шаблона",
+                f"Работа в строке {index + 1} относится к другому разделу. "
+                "Исправьте состав шаблона или верните прежний раздел.",
+            )
+            self.table.focus_cell(index, 2)
+            return False
         return True
 
     def save(self, *_args, refresh_after: bool = True):

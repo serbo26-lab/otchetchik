@@ -68,8 +68,18 @@ def list_signatories(*, company_id: int | None = None,
     return [_person_record(row) for row in result]
 
 
+def _read_person_data(row):
+    try:
+        data = json.loads(row["data_json"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Повреждены реквизиты подписанта.") from exc
+    if not isinstance(data, dict):
+        raise ValueError("Повреждены реквизиты подписанта.")
+    return data
+
+
 def _person_record(row):
-    data = json.loads(row["data_json"])
+    data = _read_person_data(row)
     return {
         "id": row["id"],
         "company_id": row["company_id"],
@@ -104,7 +114,7 @@ def _reject_duplicate_signatory(conn, existing_id, company_id, house_id, data):
     ):
         if row["id"] == existing_id:
             continue
-        other = json.loads(row["data_json"])
+        other = _read_person_data(row)
         if (str(other.get("full_name") or "").casefold() ==
                 data["full_name"].casefold()
                 and str(other.get("valid_from") or "") == data["valid_from"]):
@@ -474,12 +484,12 @@ class SignatoryListDialog(QDialog):
             QMessageBox.warning(self, "Не удалось обработать изображение", str(exc))
 
     def _remove_image(self, kind):
-        if self._image_readonly(kind):
-            return
-        target = self._image_target(kind)
         try:
+            if self._image_readonly(kind):
+                return
+            target = self._image_target(kind)
             expected = self._expected_image(kind, target)
-        except (ValueError, sqlite3.DatabaseError) as exc:
+        except (ValueError, OSError, sqlite3.DatabaseError) as exc:
             QMessageBox.warning(self, DELETE_ERROR_TITLE, str(exc))
             return
         if QMessageBox.question(self, "Удаление изображения",
@@ -497,6 +507,17 @@ class SignatoryListDialog(QDialog):
             QMessageBox.warning(self, DELETE_ERROR_TITLE, str(exc))
 
     def _update_image_actions(self):
+        try:
+            self._refresh_image_actions()
+        except (ValueError, OSError, sqlite3.DatabaseError) as exc:
+            self.signature_button.setEnabled(False)
+            self.remove_signature_button.setEnabled(False)
+            if self.organization:
+                self.stamp_button.setEnabled(False)
+                self.remove_stamp_button.setEnabled(False)
+            self.image_info.setText(f"Не удалось прочитать изображения: {exc}")
+
+    def _refresh_image_actions(self):
         record = self._selected()
         signature = bool(self._image_record("signature").get("content"))
         readonly = self._image_readonly("signature")
@@ -515,8 +536,9 @@ class SignatoryListDialog(QDialog):
         return {"company_id": self.company_id, "house_id": self.house_id}
 
     def refresh(self, selected_id=None):
+        records = list_signatories(**self._owner())
         self.list.clear()
-        self._records = list_signatories(**self._owner())
+        self._records = records
         target = -1
         for index, record in enumerate(self._records):
             name = record["full_name"]
@@ -559,7 +581,7 @@ class SignatoryListDialog(QDialog):
             persist=lambda values: save_local_signatory(values, **self._owner()),
         )
         if editor.exec() == QDialog.DialogCode.Accepted:
-            self.refresh(editor.saved_id)
+            self._refresh_after_change(editor.saved_id)
 
     def open_selected(self):
         record = self._selected()
@@ -574,7 +596,29 @@ class SignatoryListDialog(QDialog):
             ),
         )
         if editor.exec() == QDialog.DialogCode.Accepted and not readonly:
-            self.refresh(editor.saved_id)
+            self._refresh_after_change(editor.saved_id)
+
+    def _refresh_after_change(self, selected_id=None):
+        try:
+            self.refresh(selected_id)
+        except (ValueError, OSError, sqlite3.DatabaseError) as exc:
+            # Do not allow operations on a stale list after a committed write.
+            self._records = []
+            blocked = self.list.blockSignals(True)
+            try:
+                self.list.clear()
+            finally:
+                self.list.blockSignals(blocked)
+            for button in (self.edit_button, self.delete_button, self.signature_button,
+                           self.remove_signature_button):
+                button.setEnabled(False)
+            if self.organization:
+                self.stamp_button.setEnabled(False)
+                self.remove_stamp_button.setEnabled(False)
+                self.insert_images.setEnabled(False)
+            QMessageBox.warning(self, "Данные сохранены",
+                                f"Не удалось обновить список: {exc}. Откройте список заново.")
+
 
     def delete_selected(self):
         record = self._selected()
@@ -588,8 +632,10 @@ class SignatoryListDialog(QDialog):
         ) != QMessageBox.StandardButton.Yes:
             return
         try:
+            if self._selected() != record:
+                raise ValueError("Выбор подписанта изменился. Повторите удаление.")
             delete_local_signatory(record["id"], expected=record, **self._owner())
         except (sqlite3.DatabaseError, ValueError, OSError, RuntimeError) as exc:
             QMessageBox.warning(self, DELETE_ERROR_TITLE, str(exc))
             return
-        self.refresh()
+        self._refresh_after_change()

@@ -1196,13 +1196,18 @@ class ReportsTab(BaseTab):
         finally:
             self._content_recalc_lock = False
 
+    @staticmethod
+    def _valid_product_inputs(table, row, *columns):
+        return not any(numeric_error(table.value(row, column), "Расчет стоимости")
+                       for column in columns)
+
     def recalc_content_row(self, row: int, update_plan: bool = True, update_actual: bool = True) -> None:
         if row < 0 or row >= self.content_table.rowCount():
             return
         plan_cost, actual_cost = self._content_calc_values(row)
-        if update_plan:
+        if update_plan and self._valid_product_inputs(self.content_table, row, 4, 5):
             self._set_content_value_silent(row, 6, plan_cost)
-        if update_actual:
+        if update_actual and self._valid_product_inputs(self.content_table, row, 4, 7):
             self._set_content_value_silent(row, 8, actual_cost)
 
     def on_content_item_changed(self, item: QTableWidgetItem) -> None:
@@ -1267,7 +1272,8 @@ class ReportsTab(BaseTab):
     def recalc_management_row(self, row: int) -> None:
         if row < 0 or row >= self.management_table.rowCount():
             return
-        self._set_management_value_silent(row, 6, self._management_calc_value(row))
+        if self._valid_product_inputs(self.management_table, row, 4, 5):
+            self._set_management_value_silent(row, 6, self._management_calc_value(row))
 
     def on_management_item_changed(self, item: QTableWidgetItem) -> None:
         if self._management_recalc_lock or item is None:

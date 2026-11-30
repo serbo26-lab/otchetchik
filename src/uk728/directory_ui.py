@@ -501,8 +501,12 @@ class WorksTab(BaseTab):
         if not cid:
             self.msg("Выберите категорию или добавьте работу вручную.")
             return
-        cat = db.row(CATEGORY_BY_ID_SQL, (cid,)) if cid else None
-        sub = db.row(CATEGORY_BY_ID_SQL, (sid,)) if sid else None
+        try:
+            cat = db.row(CATEGORY_BY_ID_SQL, (cid,))
+            sub = db.row(CATEGORY_BY_ID_SQL, (sid,)) if sid else None
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            QMessageBox.warning(self, "Категория недоступна", str(exc))
+            return
         source = sub or cat
         if not source or not cat or not cat["is_active"] or (sid and (
                 not sub or not sub["is_active"] or sub["parent_id"] != cid)):

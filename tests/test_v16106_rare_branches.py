@@ -228,15 +228,19 @@ class RareStorageBranches(unittest.TestCase):
     def test_bulk_missing_company_work_section_and_house(self):
         inputs = self._inputs()
         before = self._digest()
+        no_work = dict(inputs, work_id=999999)
+        no_house = dict(inputs, house_ids=[999999])
+        bad_mode = dict(inputs, mode="invalid")
+        bad_year = dict(inputs, year=1999)
         with closing(db.connect()) as conn:
             with self.assertRaisesRegex(ValueError, "не существует"):
-                bulk.build_plan(conn, dict(inputs, work_id=999999))
+                bulk.build_plan(conn, no_work)
             with self.assertRaisesRegex(ValueError, "Список домов изменился"):
-                bulk.build_plan(conn, dict(inputs, house_ids=[999999]))
+                bulk.build_plan(conn, no_house)
             with self.assertRaisesRegex(ValueError, "способ расчета"):
-                bulk.validate_inputs(dict(inputs, mode="invalid"))
+                bulk.validate_inputs(bad_mode)
             with self.assertRaisesRegex(ValueError, "отчетный год"):
-                bulk.validate_inputs(dict(inputs, year=1999))
+                bulk.validate_inputs(bad_year)
         self.assertEqual(self._digest(), before)
 
     def test_bulk_unrecognized_section_in_existing_work(self):

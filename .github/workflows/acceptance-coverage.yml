@@ -38,7 +38,8 @@ jobs:
           if-no-files-found: error
 
   sonar-diagnostics:
-    if: github.event_name == 'pull_request'
+    needs: coverage
+    if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

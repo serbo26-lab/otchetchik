@@ -72,6 +72,14 @@ def _update_delete_action(page, record, *, company):
     page.delete_hint.setVisible(bool(reason and record is not None))
 
 
+def _open_signatory_list(self, **owner):
+    try:
+        SignatoryListDialog(parent=self, **owner).exec()
+        self.refresh_sign_summary()
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        QMessageBox.warning(self, "Не удалось открыть подписантов", str(exc))
+
+
 class CompaniesTab(BaseTab):
     def __init__(self):
         super().__init__()
@@ -247,9 +255,7 @@ class CompaniesTab(BaseTab):
             return
         if self.save(refresh_after=False) is False:
             return
-        dialog = SignatoryListDialog(company_id=self.current_id, parent=self)
-        dialog.exec()
-        self.refresh_sign_summary()
+        _open_signatory_list(self, company_id=self.current_id)
 
     def add_company(self):
         if self.current_id and self.save() is False:
@@ -572,14 +578,12 @@ class HousesTab(BaseTab):
         house = db.row(HOUSE_COMPANY_SQL, (self.current_id,))
         if not house or house["company_id"] is None:
             return
-        SignatoryListDialog(company_id=house["company_id"], parent=self).exec()
-        self.refresh_sign_summary()
+        _open_signatory_list(self, company_id=house["company_id"])
 
     def open_house_signatories(self):
         if not self.current_id or self.save(refresh_after=False) is False:
             return
-        SignatoryListDialog(house_id=self.current_id, parent=self).exec()
-        self.refresh_sign_summary()
+        _open_signatory_list(self, house_id=self.current_id)
 
     def update_form_state(self):
         has_record = self.current_id is not None

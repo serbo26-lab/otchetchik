@@ -491,7 +491,7 @@ def _run_locked(app):
         window.statusBar().showMessage(assistant_warning, 15000)
     if protected is not None:
         QTimer.singleShot(
-            0, lambda: QMessageBox.information(
+            0, window, lambda: QMessageBox.information(
                 window, "База восстановлена",
                 "Восстановление выполнено. Предыдущая база сохранена как:\n"
                 + str(protected)

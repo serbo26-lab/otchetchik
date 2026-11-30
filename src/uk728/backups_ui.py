@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import sqlite3
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
@@ -369,7 +370,7 @@ class BackupsTab(BaseTab):
         except Exception as exc:
             QMessageBox.warning(self, "Восстановление не подготовлено", str(exc))
             return
-        self.refresh()
+        self._refresh_restore_state()
         QMessageBox.information(
             self, "Восстановление подготовлено",
             "Закройте «Отчётность УК» и запустите программу заново. "
@@ -420,7 +421,7 @@ class BackupsTab(BaseTab):
             QMessageBox.warning(self, "Не удалось отменить", str(exc))
             self.update_controls()
             return
-        self.refresh()
+        self._refresh_restore_state()
         self.msg("Восстановление отменено.")
 
     def _quarantine_invalid_request(self):
@@ -437,8 +438,16 @@ class BackupsTab(BaseTab):
             QMessageBox.warning(self, "Не удалось отложить заявку", str(exc))
             self.update_controls()
             return
-        self.refresh()
+        self._refresh_restore_state()
         self.msg(f"Поврежденная заявка отложена: {path.name}")
+
+    def _refresh_restore_state(self):
+        try:
+            self.refresh()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            self.update_controls()
+            QMessageBox.warning(self, "Заявка изменена",
+                                f"Не удалось обновить архив: {exc}. Обновите список повторно.")
 
     def show_data_path(self):
         folder = data_dir()
