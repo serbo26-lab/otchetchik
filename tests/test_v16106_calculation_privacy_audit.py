@@ -153,5 +153,35 @@ class CalculationPrivacyAuditTests(unittest.TestCase):
                 self.assertFalse(inspect_report(bundle)["errors"])
 
 
+    def test_invalid_saved_numbers_cannot_be_formatted_as_zero_or_infinity(self):
+        cases = (
+            ("house", "total_area"),
+            ("report", "management_cost"),
+            ("report", "repair_end_balance"),
+            ("content", "unit_price"),
+            ("content", "actual_qty"),
+            ("repair", "cost"),
+            ("management", "qty"),
+            ("financials", "paid"),
+            ("claims", "recovered_amount"),
+        )
+        for section, field in cases:
+            for value in ("invalid", float("inf"), float("nan")):
+                with self.subTest(section=section, field=field, value=value):
+                    bundle = db.load_report_bundle(self.report)
+                    if isinstance(bundle[section], list):
+                        if not bundle[section]:
+                            bundle[section].append({"name": "Учебная строка"})
+                        bundle[section][0][field] = value
+                    else:
+                        bundle[section][field] = value
+                    self.assertTrue(any("некорректное число" in error
+                                        for error in inspect_report(bundle)["errors"]))
+                    for exporter in (export_xlsx, export_docx, export_pdf):
+                        with self.assertRaisesRegex(ValueError, "некорректное число"):
+                            exporter(self.report, bundle=bundle)
+        self.assertFalse(any(path.is_file() for path in paths.data_dir().joinpath("exports").rglob("*")))
+
+
 if __name__ == "__main__":
     unittest.main()
