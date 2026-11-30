@@ -71,6 +71,18 @@ def read_schema_version(conn: sqlite3.Connection) -> int | None:
     return version
 
 
+def _execute_schema(conn: sqlite3.Connection, script: str) -> None:
+    """Execute static schema statements without executescript's implicit commit."""
+    statement = ""
+    for line in script.splitlines():
+        statement += line + "\n"
+        if sqlite3.complete_statement(statement):
+            conn.execute(statement)
+            statement = ""
+    if statement.strip():
+        raise ValueError("Незавершенная SQL-команда миграции.")
+
+
 def init_db() -> None:
     path = db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,7 +97,9 @@ def init_db() -> None:
             if make_backup(f"before_schema_v{SCHEMA_VERSION}") is None:
                 raise RuntimeError("Не удалось создать копию перед обновлением структуры базы.")
     with closing(connect(path)) as conn, conn:
-        conn.executescript(
+        conn.execute(BEGIN_IMMEDIATE_SQL)
+        read_schema_version(conn)
+        _execute_schema(conn,
             """
             CREATE TABLE IF NOT EXISTS app_meta (
                 key TEXT PRIMARY KEY,
@@ -277,7 +291,7 @@ def init_db() -> None:
             _ensure_column(conn, "houses", column, declaration)
         # Signatories belong either to a UO or a house, never both. Imported
         # people have stable source UUIDs; manually entered people have NULL.
-        conn.executescript("""
+        _execute_schema(conn, """
             CREATE TABLE IF NOT EXISTS signatories (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 company_id INTEGER REFERENCES companies(id) ON DELETE CASCADE,
@@ -488,6 +502,7 @@ def create_report_in_conn(conn: sqlite3.Connection, company_id: int, house_id: i
 
 def create_report(company_id: int, house_id: int, year: int, period_start: str | None = None, period_end: str | None = None, show_period_note: bool = False) -> int:
     with closing(connect()) as conn, conn:
+        conn.execute(BEGIN_IMMEDIATE_SQL)
         rid = create_report_in_conn(conn, company_id, house_id, year, period_start, period_end, show_period_note)
         conn.commit()
         return rid
