@@ -117,5 +117,53 @@ class AuditStorageTests(unittest.TestCase):
         self.assertFalse(old.exists())
 
 
+    def test_combined_source_and_local_area_overflow_rolls_back_sync(self):
+        source = self.root / "synthetic_assistant.db"
+        with closing(sqlite3.connect(source)) as conn, conn:
+            conn.executescript("""
+                CREATE TABLE management_organizations(id TEXT, name TEXT, ogrn TEXT);
+                CREATE TABLE houses(id TEXT, organization_id TEXT, address TEXT,
+                                    residential_area TEXT, non_residential_area TEXT, charge_area TEXT);
+                INSERT INTO management_organizations VALUES('org-test','Учебная УО','0');
+                INSERT INTO houses VALUES('house-test','org-test','Учебный объект',NULL,'100',NULL);
+            """)
+        assistant_source.synchronize(source)
+        db.execute("UPDATE houses SET residential_area=?,total_area=? WHERE assistant_source_id=?",
+                   (1e308, 1e308, "house-test"))
+        with closing(sqlite3.connect(source)) as conn, conn:
+            conn.execute("UPDATE houses SET non_residential_area='1e308'")
+            conn.execute("UPDATE management_organizations SET name='Учебное изменение'")
+        before = paths._logical_digest(paths.db_path())
+        source_digest = hashlib.sha256(source.read_bytes()).digest()
+        with self.assertRaisesRegex(assistant_source.AssistantSourceError, "сумма площадей"):
+            assistant_source.synchronize(source)
+        self.assertEqual(paths._logical_digest(paths.db_path()), before)
+        self.assertEqual(hashlib.sha256(source.read_bytes()).digest(), source_digest)
+        with closing(sqlite3.connect(source)) as conn, conn:
+            conn.execute("UPDATE houses SET non_residential_area='200'")
+        db.execute("UPDATE houses SET residential_area=300,total_area=400 WHERE assistant_source_id=?",
+                   ("house-test",))
+        assistant_source.synchronize(source)
+        self.assertEqual(db.row("SELECT total_area FROM houses WHERE assistant_source_id=?",
+                                ("house-test",))[0], 500)
+        self.assertTrue(assistant_source.synchronize(source).unchanged)
+
+    def test_whitespace_in_organization_id_is_rejected_before_backup(self):
+        source = self.root / "synthetic_assistant.db"
+        with closing(sqlite3.connect(source)) as conn, conn:
+            conn.executescript("""
+                CREATE TABLE management_organizations(id TEXT, name TEXT, ogrn TEXT);
+                CREATE TABLE houses(id TEXT, organization_id TEXT, address TEXT);
+                INSERT INTO management_organizations VALUES(' org-test ','Учебная УО','0');
+                INSERT INTO houses VALUES('house-test','org-test','Учебный объект');
+            """)
+        before = paths._logical_digest(paths.db_path())
+        backups = set((paths.data_dir() / "backups").glob("*.db"))
+        with self.assertRaisesRegex(assistant_source.AssistantSourceError, "некорректный ID УО"):
+            assistant_source.synchronize(source)
+        self.assertEqual(paths._logical_digest(paths.db_path()), before)
+        self.assertEqual(set((paths.data_dir() / "backups").glob("*.db")), backups)
+
+
 if __name__ == "__main__":
     unittest.main()
