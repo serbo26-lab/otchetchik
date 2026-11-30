@@ -429,9 +429,14 @@ class SignatoryListDialog(QDialog):
     def _edit_image(self, kind):
         target = self._image_target(kind)
         try:
-            saved = self._image_record(kind)
             readonly = self._image_readonly(kind)
-            expected = self._expected_image(kind, target) if target is not None else None
+            if target is None:
+                return
+            expected = self._expected_image(kind, target)
+            saved = expected if kind == "signature" else {
+                "content": expected["stamp"], "name": expected["stamp_name"],
+                "settings": expected["stamp_settings"],
+            }
             content, name = saved.get("content"), saved.get("name")
             if not content:
                 if readonly:
