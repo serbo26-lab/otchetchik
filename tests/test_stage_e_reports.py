@@ -499,6 +499,34 @@ class ReportWorkflowTests(TestCase):
         self.page.flush_autosave()
         self.assertEqual(len(db.load_report_bundle(self.report_id)["content"]), 1)
 
+    def test_template_overflow_does_not_partially_modify_report(self):
+        tid = db.execute("INSERT INTO templates(name,category) VALUES(?,?)",
+                         ("Synthetic template", "Содержание"))
+        for name, price, quantity, position in (
+                ("Synthetic valid", 10, 2, 1), ("Synthetic invalid", 1e308, 2, 2)):
+            db.execute(
+                "INSERT INTO template_items(template_id,name,unit,unit_price,plan_qty,position) "
+                "VALUES(?,?,?,?,?,?)", (tid, name, "шт.", price, quantity, position))
+        self.page.reload_template_combo()
+        combo = self.page.content_template_combo
+        combo.setCurrentIndex(combo.findData(tid))
+        before = paths._logical_digest(paths.db_path())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+             patch.object(QMessageBox, "warning") as warning:
+            self.page.apply_template("Содержание", combo)
+        warning.assert_called_once()
+        self.assertEqual(self.page.content_table.rowCount(), 0)
+        self.assertEqual(paths._logical_digest(paths.db_path()), before)
+        self.assertFalse(self.page._dirty_report)
+        db.execute("UPDATE template_items SET unit_price=20 WHERE template_id=? AND position=2",
+                   (tid,))
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            self.page.apply_template("Содержание", combo)
+        self.assertEqual(self.page.content_table.rowCount(), 2)
+        self.page.flush_autosave()
+        self.assertEqual([r["plan_cost"] for r in db.load_report_bundle(self.report_id)["content"]],
+                         [20, 40])
+
     def test_select_and_remove_report_rows_with_confirmation(self):
         self.page.add_content_row({
             "name": "Ручная работа", "unit_price": 10, "plan_qty": 2,
