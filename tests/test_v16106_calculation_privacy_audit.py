@@ -128,5 +128,30 @@ class CalculationPrivacyAuditTests(unittest.TestCase):
                     report_signing.public_block({**snapshot, **changes})
 
 
+    def test_saved_invalid_claim_counts_block_review_and_all_exports(self):
+        for field in ("pretensions_count", "lawsuits_count"):
+            for value in (-1, 1.5, 2**53, "invalid"):
+                with self.subTest(field=field, value=value):
+                    db.execute(f"UPDATE report_claims SET {field}=? WHERE report_id=?",
+                               (value, self.report))
+                    bundle = db.load_report_bundle(self.report)
+                    errors = inspect_report(bundle)["errors"]
+                    self.assertTrue(any("целое неотрицательное" in error for error in errors))
+                    for exporter in (export_xlsx, export_docx, export_pdf):
+                        with self.assertRaisesRegex(ValueError, "целое неотрицательное"):
+                            exporter(self.report)
+                    db.execute(f"UPDATE report_claims SET {field}=0 WHERE report_id=?",
+                               (self.report,))
+        self.assertFalse(any(path.is_file() for path in paths.data_dir().joinpath("exports").rglob("*")))
+
+    def test_claim_counts_exact_integer_boundary_is_accepted(self):
+        bundle = db.load_report_bundle(self.report)
+        for value in (0, 1, 2**53 - 1):
+            with self.subTest(value=value):
+                bundle["claims"]["pretensions_count"] = value
+                bundle["claims"]["lawsuits_count"] = value
+                self.assertFalse(inspect_report(bundle)["errors"])
+
+
 if __name__ == "__main__":
     unittest.main()
