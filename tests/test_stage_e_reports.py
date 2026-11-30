@@ -7,6 +7,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QDialog
 
 from src.uk728 import db
@@ -44,6 +46,62 @@ class ReportWorkflowTests(TestCase):
         self.page.year_filter.setValue(2025)
         self.page.refresh()
         self.assertEqual(self.page.current_id, self.report_id)
+
+    def test_real_autosave_timer_persists_last_edit(self):
+        self.page.notes.setPlainText("Учебное первое изменение")
+        self.page.notes.setPlainText("Учебное последнее изменение")
+        self.assertTrue(self.page._autosave_timer.isActive())
+        for _ in range(30):
+            if not self.page._dirty_report:
+                break
+            QTest.qWait(100)
+        self.assertFalse(self.page._dirty_report)
+        saved = db.row("SELECT notes FROM reports WHERE id=?", (self.report_id,))
+        self.assertEqual(saved["notes"], "Учебное последнее изменение")
+
+    def test_autosave_timer_failure_preserves_edit_and_allows_retry(self):
+        self.page.claim_pret.setText("не число")
+        self.page._autosave_timer.stop()
+        self.page._autosave_current_report()
+        self.assertTrue(self.page._dirty_report)
+        self.assertEqual(self.page.claim_pret.text(), "не число")
+        self.assertEqual(db.row("SELECT pretensions_count FROM report_claims WHERE report_id=?",
+                                (self.report_id,))[0], 0)
+        self.page.claim_pret.setText("3")
+        self.page.flush_autosave()
+        self.assertFalse(self.page._dirty_report)
+        self.assertEqual(db.row("SELECT pretensions_count FROM report_claims WHERE report_id=?",
+                                (self.report_id,))[0], 3)
+
+    def test_switch_to_other_report_restores_selection_when_save_fails(self):
+        other = db.create_report(self.company_id, self.house_id, 2025,
+                                 "2025-02-01", "2025-06-30")
+        self.page.refresh()
+        self.page.claim_pret.setText("не число")
+        target = next(i for i in range(self.page.list.count())
+                      if self.page.list.item(i).data(Qt.UserRole) == other)
+        self.page.list.setCurrentRow(target)
+        self.assertEqual(self.page.current_id, self.report_id)
+        self.assertEqual(self.page.list.currentItem().data(Qt.UserRole), self.report_id)
+        self.assertEqual(self.page.claim_pret.text(), "не число")
+        self.assertTrue(self.page._dirty_report)
+        self.page.claim_pret.setText("2")
+        self.page.list.setCurrentRow(target)
+        self.assertEqual(self.page.current_id, other)
+        self.assertEqual(db.row("SELECT pretensions_count FROM report_claims WHERE report_id=?",
+                                (self.report_id,))[0], 2)
+
+    def test_management_total_overflow_preserves_manual_total(self):
+        self.page.management_cost.setText("42")
+        for name in ("Учебная строка А", "Учебная строка Б"):
+            self.page.add_management_row({"name": name, "cost": 1e308})
+        self.page.recalc_management_total()
+        self.assertEqual(self.page.management_cost.text(), "42")
+        for row, value in enumerate(("10", "20")):
+            self.page.management_table.set_value(row, 6, value)
+        self.page.recalc_management_total()
+        self.assertEqual(self.page.management_cost.text(), "30")
+        self.page.flush_autosave()
 
     def test_report_context_and_six_stages(self):
         self.assertEqual(self.page.report_tabs.count(), 6)
