@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import sqlite3
@@ -50,7 +51,17 @@ def export_dir(company_name: str, year: int | str, house_address: str) -> Path:
     return path
 
 
-def _logical_digest(path: Path) -> bytes:
+def same_database_file(first: Path, second: Path) -> bool:
+    """Detect aliases including hard links, not just equivalent path strings."""
+    if first.resolve() == second.resolve():
+        return True
+    try:
+        return first.samefile(second)
+    except OSError:
+        return False
+
+
+def _logical_digest(path: Path, *, require_integrity: bool = False) -> bytes:
     """Compare SQL contents, including committed WAL transactions, not mtimes.
 
     Restarting or checkpointing SQLite may change DB bytes without changing
@@ -60,6 +71,11 @@ def _logical_digest(path: Path) -> bytes:
                                  uri=True, timeout=30)) as conn:
         conn.execute("PRAGMA query_only=ON")
         conn.execute("BEGIN")
+        if require_integrity:
+            if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise sqlite3.DatabaseError("Backup integrity check failed")
+            if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "delete":
+                raise sqlite3.DatabaseError("Backup is not a standalone snapshot")
         return logical_connection_digest(conn)
 
 
@@ -105,7 +121,7 @@ def _matching_latest_backup(src: Path) -> Path | None:
         return None
     try:
         latest = max(candidates, key=lambda p: p.stat().st_mtime_ns)
-        if _logical_digest(src) == _logical_digest(latest):
+        if _logical_digest(src) == _logical_digest(latest, require_integrity=True):
             return latest
     except (OSError, sqlite3.DatabaseError):
         # Never skip a protective backup on a failed comparison.
@@ -120,7 +136,24 @@ def finalize_standalone_copy(conn: sqlite3.Connection) -> None:
         raise RuntimeError("Не удалось создать автономную копию SQLite.")
 
 
+def remove_private_snapshot(path: Path) -> None:
+    """Remove only a caller-owned temporary snapshot and its SQLite sidecars."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        candidate = path.with_name(path.name + suffix)
+        candidate.unlink(missing_ok=True)
+
+
+def cleanup_private_snapshot(path: Path) -> None:
+    """Cleanup after publication must not mask the result of a committed operation."""
+    try:
+        remove_private_snapshot(path)
+    except OSError as exc:
+        logging.getLogger(__name__).warning("Не удалось удалить временную копию %s: %s", path.name, exc)
+
+
 def make_backup(reason: str = "auto", *, reuse_existing: bool = False) -> Path | None:
+    if not isinstance(reason, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", reason):
+        raise ValueError("Недопустимое имя резервной копии.")
     src = db_path()
     if not src.exists():
         return None
@@ -147,9 +180,12 @@ def make_backup(reason: str = "auto", *, reuse_existing: bool = False) -> Path |
                 raise RuntimeError("Резервная копия SQLite не прошла проверку целостности.")
         os.replace(temporary, out)
     except Exception:
-        temporary.unlink(missing_ok=True)
+        cleanup_private_snapshot(temporary)
         raise
-    cleanup_backups(max_files=120)
+    try:
+        cleanup_backups(max_files=120)
+    except OSError as exc:
+        logging.getLogger(__name__).warning("Не удалось обновить архив резервных копий: %s", exc)
     return out
 
 

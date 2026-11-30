@@ -22,7 +22,7 @@ from pathlib import Path
 import sqlite3
 
 from . import db, signing_store
-from .paths import db_path, make_backup
+from .paths import db_path, make_backup, same_database_file
 from .utils import iso_date, parse_date
 
 _CONFIG_KEY = "assistant_database_path"
@@ -220,7 +220,7 @@ def _normalize_person_data(person, key):
         value = json.loads(person["data_json"])
     except (TypeError, ValueError) as exc:
         raise AssistantSourceError(f"Ошибочные реквизиты подписанта {key}: {exc}") from exc
-    if not isinstance(value, dict) or not str(value.get("full_name") or "").strip():
+    if not isinstance(value, dict) or not isinstance(value.get("full_name"), str) or not value["full_name"].strip():
         raise AssistantSourceError(f"Подписант {key} не содержит ФИО.")
     return {field: str(value.get(field) or "").strip() for field in PERSON_FIELDS}
 
@@ -262,18 +262,33 @@ def _source_image(row, kind):
             "name": name, "settings": json.loads(normalized)}
 
 
+def _source_flag(value):
+    if value is None or value == "":
+        return False
+    if value in (0, "0"):
+        return False
+    if value in (1, "1"):
+        return True
+    raise AssistantSourceError("Некорректный флаг настроек подписания в Ассистенте.")
+
+
 def _read_signing_options(conn):
     columns = {row[1] for row in conn.execute("PRAGMA table_info(act_organization_options)")}
     if not columns:
         return ()
     _required_columns(conn, "act_organization_options", {"organization_id"})
     rows = []
+    seen = set()
     for row in conn.execute("SELECT * FROM act_organization_options ORDER BY organization_id"):
         value = dict(row)
-        rows.append({"organization_id": str(value["organization_id"]),
+        owner = str(value["organization_id"] or "")
+        if not owner or owner in seen:
+            raise AssistantSourceError("Повторный или пустой ID УО в настройках подписания.")
+        seen.add(owner)
+        rows.append({"organization_id": owner,
                      "stamp": _source_image(value, "stamp"),
-                     "insert_images": bool(value.get("insert_images")),
-                     "customer_signature_placeholder": bool(value.get("customer_signature_placeholder"))})
+                     "insert_images": _source_flag(value.get("insert_images")),
+                     "customer_signature_placeholder": _source_flag(value.get("customer_signature_placeholder"))})
     return tuple(rows)
 
 
@@ -282,7 +297,7 @@ def read_source(source: Path | str) -> AssistantSnapshot:
     path = Path(source).expanduser().absolute()
     if not path.is_file():
         raise AssistantSourceError(f"База Ассистента не найдена: {path}")
-    if path.resolve() == db_path().resolve():
+    if same_database_file(path, db_path()):
         raise AssistantSourceError(
             "Выбрана собственная база Отчётчика. Нужен файл data.db Ассистента."
         )
@@ -302,12 +317,12 @@ def read_source(source: Path | str) -> AssistantSnapshot:
                               {"id", "organization_id", "address"})
             organizations = tuple(
                 dict(row) for row in conn.execute(
-                    "SELECT * FROM management_organizations ORDER BY name COLLATE NOCASE"
+                    "SELECT * FROM management_organizations ORDER BY name COLLATE NOCASE,id"
                 )
             )
             house_rows = tuple(
                 dict(row) for row in conn.execute(
-                    "SELECT * FROM houses ORDER BY address COLLATE NOCASE"
+                    "SELECT * FROM houses ORDER BY address COLLATE NOCASE,id"
                 )
             )
             has_people = conn.execute(

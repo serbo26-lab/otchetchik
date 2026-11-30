@@ -16,7 +16,7 @@ from pathlib import Path
 import sqlite3
 
 from . import assistant_source, db
-from .paths import db_path, make_backup
+from .paths import db_path, make_backup, same_database_file
 from .utils import iso_date
 
 SKIP = "skip"
@@ -122,7 +122,7 @@ def _source_snapshot(path: Path, house_source_id: str, year: int):
     path = path.expanduser().absolute()
     if not path.is_file():
         raise WorkListImportError("Файл базы Ассистента недоступен.")
-    if path.resolve() == db_path().resolve():
+    if same_database_file(path, db_path()):
         raise WorkListImportError("Источником не может быть база Отчётчика.")
     try:
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro",

@@ -16,7 +16,10 @@ from datetime import datetime
 from pathlib import Path
 
 from .db import SCHEMA_VERSION, read_schema_version
-from .paths import data_dir, db_path, make_backup, logical_connection_digest, finalize_standalone_copy
+from .paths import (
+    data_dir, db_path, make_backup, logical_connection_digest, finalize_standalone_copy,
+    same_database_file, cleanup_private_snapshot,
+)
 
 
 # Baseline columns not provided by any existing migration. Legacy optional
@@ -72,6 +75,59 @@ def _verify_columns(conn: sqlite3.Connection, tables: set[str], version: int | N
                 f"Несовместимая структура резервной копии: {table}, "
                 f"нет столбцов: {', '.join(sorted(absent))}."
             )
+_PRIMARY_KEYS = {
+    "app_meta": "key", "signatory_images": "person_id",
+    "organization_signing": "company_id", "report_signing": "report_id",
+}
+_UNIQUE_KEYS = {
+    "reports": ("house_id", "year", "period_start", "period_end"),
+    "report_financials": ("report_id", "payer_type"),
+    "report_claims": ("report_id",),
+}
+_REQUIRED_RELATIONS = (
+    ("houses", "company_id", "companies", "SET NULL"),
+    ("reports", "company_id", "companies", "SET NULL"),
+    ("reports", "house_id", "houses", "SET NULL"),
+    ("template_items", "template_id", "templates", "CASCADE"),
+    ("report_content_items", "report_id", "reports", "CASCADE"),
+    ("report_repair_items", "report_id", "reports", "CASCADE"),
+    ("report_management_items", "report_id", "reports", "CASCADE"),
+    ("report_financials", "report_id", "reports", "CASCADE"),
+    ("report_claims", "report_id", "reports", "CASCADE"),
+    ("signatories", "company_id", "companies", "CASCADE"),
+    ("signatories", "house_id", "houses", "CASCADE"),
+    ("signatory_images", "person_id", "signatories", "CASCADE"),
+    ("organization_signing", "company_id", "companies", "CASCADE"),
+    ("report_signing", "report_id", "reports", "CASCADE"),
+)
+
+
+def _unique_keys(conn, table):
+    keys = set()
+    for index in conn.execute(f'PRAGMA index_list("{table}")'):
+        if index[2] and not index[4]:
+            escaped = index[1].replace('"', '""')
+            keys.add(tuple(row[2] for row in conn.execute(f'PRAGMA index_info("{escaped}")')))
+    return keys
+
+
+def _verify_current_constraints(conn):
+    # Column presence alone does not guarantee safe writes or cascaded deletes.
+    for table in (*_BASE_COLUMNS, *_OPTIONAL_LEGACY_TABLES):
+        expected = _PRIMARY_KEYS.get(table, "id")
+        primary = [row[1] for row in conn.execute(f'PRAGMA table_info("{table}")') if row[5]]
+        if primary != [expected]:
+            raise ValueError(f"Несовместимый первичный ключ резервной копии: {table}.")
+    for table, columns in _UNIQUE_KEYS.items():
+        if columns not in _unique_keys(conn, table):
+            raise ValueError(f"Отсутствует ограничение уникальности резервной копии: {table}.")
+    for table, column, target, action in _REQUIRED_RELATIONS:
+        links = {(row[3], row[2], row[4], row[6])
+                 for row in conn.execute(f'PRAGMA foreign_key_list("{table}")')}
+        if (column, target, "id", action) not in links:
+            raise ValueError(f"Отсутствует обязательная связь резервной копии: {table}.{column}.")
+
+
 _PENDING_NAME = re.compile(r"^\.restore_pending_[0-9a-f]{32}\.db$")
 
 
@@ -108,6 +164,8 @@ def verify_backup(path: Path, *, include_digest: bool = False) -> dict:
                 raise ValueError("Файл не является полной базой «Отчетности УК».")
             version = read_schema_version(conn)
             _verify_columns(conn, tables, version)
+            if version == SCHEMA_VERSION:
+                _verify_current_constraints(conn)
             if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise ValueError("В резервной копии нарушены связи между записями.")
             companies = conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0]
@@ -135,7 +193,7 @@ def _pending_file(record: dict) -> Path:
         raise ValueError("Неверный путь подготовленной копии.")
     root = (data_dir() / "backups").resolve()
     path = root / name
-    if path.resolve().parent != root or path.is_symlink():
+    if path.resolve().parent != root or path.is_symlink() or same_database_file(path, db_path()):
         raise ValueError("Подготовленная копия находится вне разрешённой папки.")
     return path
 
@@ -168,7 +226,7 @@ def stage_restore(selected: Path, *, expected_digest: str | None = None) -> dict
     if pending_restore() is not None:
         raise RuntimeError("Восстановление уже подготовлено. Сначала отмените его.")
     source = Path(selected)
-    if source.resolve() == db_path().resolve():
+    if same_database_file(source, db_path()):
         raise ValueError("Нельзя выбирать открытую рабочую базу. Выберите резервную копию.")
     details = verify_backup(source, include_digest=True)
     if expected_digest is not None and details["logical_digest"] != expected_digest:
@@ -200,8 +258,8 @@ def stage_restore(selected: Path, *, expected_digest: str | None = None) -> dict
         os.replace(temporary_marker, marker)
         return request
     except Exception:
-        _remove_private_snapshot(temporary)
-        _remove_private_snapshot(target)
+        cleanup_private_snapshot(temporary)
+        cleanup_private_snapshot(target)
         _marker_path().with_suffix(".tmp").unlink(missing_ok=True)
         raise
 
@@ -212,7 +270,7 @@ def cancel_restore() -> bool:
         return False
     snapshot = _pending_file(record)
     _marker_path().unlink()
-    _remove_private_snapshot(snapshot)
+    cleanup_private_snapshot(snapshot)
     return True
 
 
@@ -244,13 +302,6 @@ def _copy_database(source, destination):
         original.backup(target)
 
 
-def _remove_private_snapshot(path):
-    # These paths are exclusively owned temporary snapshots, never the live DB.
-    path.unlink(missing_ok=True)
-    for suffix in ("-wal", "-shm", "-journal"):
-        path.with_name(path.name + suffix).unlink(missing_ok=True)
-
-
 def _verify_restored_data(path, expected):
     if verify_backup(path, include_digest=True)["logical_digest"] != expected:
         raise ValueError("Восстановленные данные не совпадают с проверенной копией.")
@@ -265,7 +316,7 @@ def _restore_new_database(snapshot, live, expected):
         _verify_restored_data(temporary, expected)
         os.replace(temporary, live)
     finally:
-        _remove_private_snapshot(temporary)
+        cleanup_private_snapshot(temporary)
 
 
 def apply_pending_restore() -> Path | None:
@@ -301,5 +352,5 @@ def apply_pending_restore() -> Path | None:
             raise
     # Removing the marker last makes an interrupted restore retryable.
     _marker_path().unlink()
-    snapshot.unlink(missing_ok=True)
+    cleanup_private_snapshot(snapshot)
     return guard
