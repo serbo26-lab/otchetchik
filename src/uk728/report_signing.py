@@ -29,6 +29,8 @@ def available_people(conn, report, signing_date):
                                 ORDER BY company_id IS NULL,id""",
                             (report["company_id"], report["house_id"])):
         data = json.loads(row["data_json"])
+        if not isinstance(data, dict) or not isinstance(data.get("full_name"), str) or not data["full_name"].strip():
+            raise ValueError("Некорректная карточка подписанта. Проверьте реквизиты.")
         start, end = data.get("valid_from"), data.get("valid_to")
         if (start and (parse_date(start) is None or parse_date(start) > day)
                 or end and (parse_date(end) is None or parse_date(end) < day)):
