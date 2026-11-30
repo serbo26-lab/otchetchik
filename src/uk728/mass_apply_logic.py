@@ -274,12 +274,15 @@ def build_plan(conn, raw_inputs: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Список домов изменился. Обновите выбор домов.")
     rows = _preview_rows(conn, inputs, work, table, houses)
     actionable = _calculate_rows(inputs, rows)
+    total_cost = float(sum((_decimal(r["cost"]) for r in actionable), Decimal(0)))
+    if not isfinite(total_cost):
+        raise ValueError("Общая стоимость превышает допустимый числовой диапазон.")
     summary = {
         "insert": sum(r["action"] in ("insert", "create") for r in rows),
         "update": sum(r["action"] == "update" for r in rows),
         "skip": sum(r["action"].startswith("skip") for r in rows),
         "create_reports": sum(r["action"] == "create" for r in rows),
-        "cost": float(sum((_decimal(r["cost"]) for r in actionable), Decimal(0))),
+        "cost": total_cost,
     }
     return {
         "inputs": inputs,
