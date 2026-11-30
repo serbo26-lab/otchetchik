@@ -349,5 +349,27 @@ class BackupRestorationTests(unittest.TestCase):
         self.assertIsNotNone(pending_restore())
 
 
+    def test_new_backups_and_staged_snapshots_are_standalone(self):
+        self.create_company("Учебная организация")
+        with closing(db.connect()) as live:
+            self.assertEqual(live.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+            with live:
+                live.execute("INSERT INTO companies(name) VALUES('Учебная запись WAL')")
+            before = paths._logical_digest(db_path())
+            source = make_backup("manual")
+            self.assertEqual(paths._logical_digest(source), before)
+            self.assertEqual(live.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+        request = stage_restore(source)
+        staged = data_dir() / "backups" / request["snapshot"]
+        for snapshot in (source, staged):
+            with closing(sqlite3.connect(snapshot.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+            self.assertEqual(paths._logical_digest(snapshot), before)
+            for suffix in ("-wal", "-shm", "-journal"):
+                self.assertFalse(snapshot.with_name(snapshot.name + suffix).exists())
+        self.assertTrue(cancel_restore())
+        self.assertFalse(list(staged.parent.glob(staged.name + "*")))
+
+
 if __name__ == "__main__":
     unittest.main()
