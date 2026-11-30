@@ -20,6 +20,21 @@ INVALID_PRIVACY = "Неизвестный режим скрытия реквиз
 INVALID_SNAPSHOT = "Некорректный снимок подписантов. Повторно выберите подписантов."
 
 
+def _person_data(row):
+    data = json.loads(row["data_json"])
+    if not isinstance(data, dict) or not isinstance(data.get("full_name"), str) or not data["full_name"].strip():
+        raise ValueError("Некорректная карточка подписанта. Проверьте реквизиты.")
+    return data
+
+
+def _valid_on_date(data, day):
+    start, end = data.get("valid_from"), data.get("valid_to")
+    first = parse_date(start) if start else None
+    last = parse_date(end) if end else None
+    return (not start or first is not None and first <= day) and (
+        not end or last is not None and last >= day)
+
+
 def available_people(conn, report, signing_date):
     day = parse_date(signing_date)
     if day is None:
@@ -28,12 +43,8 @@ def available_people(conn, report, signing_date):
     for row in conn.execute("""SELECT * FROM signatories WHERE company_id=? OR house_id=?
                                 ORDER BY company_id IS NULL,id""",
                             (report["company_id"], report["house_id"])):
-        data = json.loads(row["data_json"])
-        if not isinstance(data, dict) or not isinstance(data.get("full_name"), str) or not data["full_name"].strip():
-            raise ValueError("Некорректная карточка подписанта. Проверьте реквизиты.")
-        start, end = data.get("valid_from"), data.get("valid_to")
-        if (start and (parse_date(start) is None or parse_date(start) > day)
-                or end and (parse_date(end) is None or parse_date(end) < day)):
+        data = _person_data(row)
+        if not _valid_on_date(data, day):
             continue
         result.append({"id": row["id"], "side": "company" if row["company_id"] else "house",
                        "name": str(data.get("full_name") or ""), "role": str(data.get("role") or ""),
