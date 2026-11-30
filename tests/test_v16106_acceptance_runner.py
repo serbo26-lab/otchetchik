@@ -1,8 +1,10 @@
 """Regression tests for the acceptance runner itself."""
 import io
+import sys
+from unittest.mock import patch
 import unittest
 
-from scripts.run_ui_tests import accepted
+from scripts.run_ui_tests import accepted, capture_unhandled_exceptions
 
 
 def outcome(action):
@@ -36,3 +38,21 @@ class AcceptanceRunnerTests(unittest.TestCase):
 
         result = unittest.TextTestRunner(stream=io.StringIO()).run(unittest.TestSuite([Example()]))
         self.assertFalse(accepted(result))
+
+
+    def test_callback_exception_is_recorded_even_when_suite_passes(self):
+        previous = sys.excepthook
+        with patch("scripts.run_ui_tests.traceback.print_exception") as printer:
+            with capture_unhandled_exceptions() as errors:
+                error = RuntimeError("synthetic Qt callback")
+                sys.excepthook(type(error), error, None)
+                self.assertEqual(errors, ["synthetic Qt callback"])
+            printer.assert_called_once_with(type(error), error, None)
+        self.assertIs(sys.excepthook, previous)
+
+    def test_callback_capture_restores_hook_on_failure(self):
+        previous = sys.excepthook
+        with self.assertRaisesRegex(ValueError, "synthetic failure"):
+            with capture_unhandled_exceptions():
+                raise ValueError("synthetic failure")
+        self.assertIs(sys.excepthook, previous)
