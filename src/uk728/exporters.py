@@ -280,8 +280,7 @@ def export_xlsx(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path
     fin_data = _financial_table_rows(bundle)
     table([NUMBER_LABEL, PAYMENT_TYPE_LABEL, "Задолженность на начало периода, руб.", "Размер начисленных средств, руб.", "Размер поступивших средств, руб.", "Задолженность на 1 января следующего периода, руб."], fin_data, 6)
 
-    if bundle.get("signing"):
-        append_excel(ws, r + 1, bundle)
+    append_excel(ws, r + 1, bundle)
 
     for row in ws.iter_rows():
         for cell in row:
