@@ -16,7 +16,7 @@ from src.uk728.backup_restore import (
 
 class AuditStorageTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         patcher = patch.object(paths, "app_dir", return_value=self.root)
@@ -85,6 +85,36 @@ class AuditStorageTests(unittest.TestCase):
         self.assertEqual(folder.name, "_NUL")
         self.assertEqual(folder.parent.parent.name, "_CON")
         self.assertTrue(folder.is_dir())
+
+
+    def test_export_year_cannot_escape_exports_directory(self):
+        root = (paths.data_dir() / "exports").resolve()
+        for year in ("../../outside", "..", "CON", "C:/outside"):
+            with self.subTest(year=year):
+                folder = paths.export_dir("Учебная УО", year, "Учебный дом")
+                self.assertTrue(folder.resolve().is_relative_to(root))
+                self.assertEqual(folder.parent.parent.parent, root)
+
+    def test_backup_rotation_survives_disappearing_archive_entry(self):
+        db.execute("INSERT INTO companies(name) VALUES(?)", ("Учебная запись",))
+        old = paths.make_backup("auto")
+        db.execute("INSERT INTO companies(name) VALUES(?)", ("Учебное изменение",))
+        current = paths.make_backup("auto")
+        manual = paths.make_backup("manual")
+        original_stat = Path.stat
+
+        def stat_or_fail(path, *args, **kwargs):
+            if path == old:
+                raise FileNotFoundError("synthetic unavailable archive")
+            return original_stat(path, *args, **kwargs)
+
+        with patch.object(Path, "stat", new=stat_or_fail):
+            paths.cleanup_backups(max_files=1)
+        self.assertTrue(current.exists())
+        self.assertTrue(manual.exists())
+        self.assertTrue(old.exists())
+        paths.cleanup_backups(max_files=1)
+        self.assertFalse(old.exists())
 
 
 if __name__ == "__main__":
