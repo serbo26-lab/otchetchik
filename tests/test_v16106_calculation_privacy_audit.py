@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from src.uk728 import db, paths, report_signing, signatories
+from src.uk728.exporters import export_docx, export_pdf, export_xlsx
 from src.uk728.mass_apply_logic import build_plan
 from src.uk728.report_review import inspect_report
 
@@ -37,6 +38,49 @@ class CalculationPrivacyAuditTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Общая стоимость"):
                 build_plan(conn, inputs)
         self.assertEqual(paths._logical_digest(paths.db_path()), before)
+
+    def test_overflow_in_every_section_is_reported_before_export(self):
+        bundle = db.load_report_bundle(self.report)
+        cases = (
+            ("content", "plan_cost", "Содержание"),
+            ("content", "actual_cost", "Содержание"),
+            ("repair", "cost", "Текущий ремонт"),
+            ("management", "cost", "Управление"),
+            ("financials", "debt_start", "Начисления"),
+            ("financials", "accrued", "Начисления"),
+            ("financials", "paid", "Начисления"),
+            ("financials", "debt_end", "Начисления"),
+        )
+        for key, field, title in cases:
+            with self.subTest(key=key, field=field):
+                entries = [
+                    {"name": "Учебная строка", "payer_type": payer, field: 1e308}
+                    for payer in ("Собственники", "Наниматели")
+                ]
+                errors = inspect_report({**bundle, key: entries})["errors"]
+                self.assertTrue(any(title in error and "итоговая сумма" in error
+                                    for error in errors), errors)
+
+    def test_export_overflow_never_creates_partial_files(self):
+        bundle = db.load_report_bundle(self.report)
+        bundle["content"] = [
+            {"name": "Учебная строка", "plan_cost": 1e308},
+            {"name": "Учебная строка 2", "plan_cost": 1e308},
+        ]
+        for exporter in (export_xlsx, export_docx, export_pdf):
+            with self.subTest(exporter=exporter.__name__):
+                with self.assertRaisesRegex(ValueError, "Итоговая сумма"):
+                    exporter(self.report, bundle=bundle)
+        self.assertFalse(any(path.is_file() for path in paths.data_dir().joinpath("exports").rglob("*")))
+
+    def test_malformed_signing_metadata_blocks_all_formats(self):
+        bundle = db.load_report_bundle(self.report)
+        bundle["signing"] = []
+        for exporter in (export_xlsx, export_docx, export_pdf):
+            with self.subTest(exporter=exporter.__name__):
+                with self.assertRaisesRegex(ValueError, "снимок"):
+                    exporter(self.report, bundle=bundle)
+        self.assertFalse(any(path.is_file() for path in paths.data_dir().joinpath("exports").rglob("*")))
 
     def _snapshot(self):
         person = signatories.save_local_signatory(
