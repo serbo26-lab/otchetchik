@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .db import SCHEMA_VERSION, read_schema_version
-from .paths import data_dir, db_path, make_backup, logical_connection_digest
+from .paths import data_dir, db_path, make_backup, logical_connection_digest, finalize_standalone_copy
 
 
 # Baseline columns not provided by any existing migration. Legacy optional
@@ -180,6 +180,7 @@ def stage_restore(selected: Path, *, expected_digest: str | None = None) -> dict
         with (closing(_read_only(source)) as original,
               closing(sqlite3.connect(str(temporary), timeout=30)) as destination):
             original.backup(destination)
+            finalize_standalone_copy(destination)
         os.replace(temporary, target)
         copied = verify_backup(target, include_digest=True)
         if copied["logical_digest"] != details["logical_digest"]:
@@ -199,8 +200,8 @@ def stage_restore(selected: Path, *, expected_digest: str | None = None) -> dict
         os.replace(temporary_marker, marker)
         return request
     except Exception:
-        temporary.unlink(missing_ok=True)
-        target.unlink(missing_ok=True)
+        _remove_private_snapshot(temporary)
+        _remove_private_snapshot(target)
         _marker_path().with_suffix(".tmp").unlink(missing_ok=True)
         raise
 
@@ -211,7 +212,7 @@ def cancel_restore() -> bool:
         return False
     snapshot = _pending_file(record)
     _marker_path().unlink()
-    snapshot.unlink(missing_ok=True)
+    _remove_private_snapshot(snapshot)
     return True
 
 
@@ -243,6 +244,13 @@ def _copy_database(source, destination):
         original.backup(target)
 
 
+def _remove_private_snapshot(path):
+    # These paths are exclusively owned temporary snapshots, never the live DB.
+    path.unlink(missing_ok=True)
+    for suffix in ("-wal", "-shm", "-journal"):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
+
+
 def _verify_restored_data(path, expected):
     if verify_backup(path, include_digest=True)["logical_digest"] != expected:
         raise ValueError("Восстановленные данные не совпадают с проверенной копией.")
@@ -252,10 +260,12 @@ def _restore_new_database(snapshot, live, expected):
     temporary = live.with_name(".restore_new_" + uuid.uuid4().hex + ".db")
     try:
         _copy_database(snapshot, temporary)
+        with closing(sqlite3.connect(str(temporary), timeout=30)) as conn:
+            finalize_standalone_copy(conn)
         _verify_restored_data(temporary, expected)
         os.replace(temporary, live)
     finally:
-        temporary.unlink(missing_ok=True)
+        _remove_private_snapshot(temporary)
 
 
 def apply_pending_restore() -> Path | None:
