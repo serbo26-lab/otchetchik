@@ -112,6 +112,7 @@ def save_local_signatory(values: dict, *, company_id: int | None = None,
         raise ValueError("Подписант должен относиться к одной УО или одному дому.")
     data = _normalize(values, organization=company_id is not None)
     with closing(db.connect()) as conn, conn:
+        conn.execute(db.BEGIN_IMMEDIATE_SQL)
         _validate_existing_signatory(conn, existing_id, company_id, house_id)
         _reject_duplicate_signatory(conn, existing_id, company_id, house_id, data)
         payload = json.dumps(data, ensure_ascii=False)
@@ -132,18 +133,28 @@ def save_local_signatory(values: dict, *, company_id: int | None = None,
     return ident
 
 
+def _deletion_snapshot(conn, record_id, company_id, house_id):
+    row = conn.execute("SELECT * FROM signatories WHERE id=?", (record_id,)).fetchone()
+    if row is None or row["assistant_source_id"] is not None:
+        raise ValueError("Удалять исходные записи Ассистента нельзя.")
+    if row["company_id"] != company_id or row["house_id"] != house_id:
+        raise ValueError("Этот подписант относится к другому объекту.")
+    image = conn.execute("SELECT * FROM signatory_images WHERE person_id=?", (record_id,)).fetchone()
+    return dict(row), dict(image) if image else None
+
+
 def delete_local_signatory(record_id: int, *, company_id: int | None = None,
                            house_id: int | None = None) -> None:
-    with closing(db.connect()) as conn, conn:
-        row = conn.execute("SELECT * FROM signatories WHERE id=?", (record_id,)).fetchone()
-        if row is None or row["assistant_source_id"] is not None:
-            raise ValueError("Удалять исходные записи Ассистента нельзя.")
-        if row["company_id"] != company_id or row["house_id"] != house_id:
-            raise ValueError("Этот подписант относится к другому объекту.")
+    with closing(db.connect()) as conn:
+        conn.execute("BEGIN")
+        expected = _deletion_snapshot(conn, record_id, company_id, house_id)
     if make_backup("before_delete_signatory") is None:
         raise RuntimeError("Не удалось создать резервную копию.")
-    db.execute("DELETE FROM signatories WHERE id=? AND assistant_source_id IS NULL",
-               (record_id,))
+    with closing(db.connect()) as conn, conn:
+        conn.execute(db.BEGIN_IMMEDIATE_SQL)
+        if _deletion_snapshot(conn, record_id, company_id, house_id) != expected:
+            raise ValueError("Подписант или изображение изменились. Повторите удаление.")
+        conn.execute("DELETE FROM signatories WHERE id=?", (record_id,))
 
 
 def count_signatories(*, company_id: int | None = None,
