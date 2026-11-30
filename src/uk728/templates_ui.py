@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 from . import db
 from .db import connect
 from .paths import make_backup
-from .utils import to_float
+from .utils import record_id, to_float
 from .template_storage import read_template_snapshot, save_template
 from .ui_components import ContentCard, action_panel, table_card, fit_table_columns
 from .ui_editors import (
@@ -269,7 +269,13 @@ class TemplatesTab(BaseTab):
                     QMessageBox.warning(self, "Проверьте числа", problem)
                     self.table.focus_cell(index, column)
                     return False
-            wid = int(self.table.value(index, 1) or 0)
+            try:
+                record_id(self.table.value(index, 0), allow_empty=True)
+                wid = record_id(self.table.value(index, 1), allow_empty=True)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Проверьте шаблон", f"Строка {index + 1}: {exc}")
+                self.table.focus_cell(index, 2)
+                return False
             if not wid:
                 continue  # Retained legacy row with no active work ID.
             work = db.row("SELECT category FROM work_items WHERE id=?", (wid,))
@@ -300,7 +306,7 @@ class TemplatesTab(BaseTab):
         rows = [
             {
                 "id": self.table.value(r, 0),
-                "work_item_id": int(self.table.value(r, 1) or 0) or None,
+                "work_item_id": record_id(self.table.value(r, 1), allow_empty=True) or None,
                 "name": self.table.value(r, 2),
                 "unit": self.table.value(r, 3),
                 "unit_price": to_float(self.table.value(r, 4)),

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -34,6 +35,11 @@ def _require_record_snapshot(conn, query, record_id, expected):
     if record is None or dict(record) != expected:
         raise EditorConflictError("Запись изменилась после открытия. Операция отменена.")
     return record
+
+
+def _require_delete_target(page, record_id, expected):
+    if page.current_id != record_id or page._loaded_record != expected:
+        raise EditorConflictError("Выбранная запись изменилась. Повторите удаление.")
 
 
 def _delete_reason(record, *, company):
@@ -282,12 +288,14 @@ class CompaniesTab(BaseTab):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         ) == QMessageBox.Yes:
             try:
-                with connect() as conn:
+                _require_delete_target(self, record_id, expected)
+                with closing(connect()) as conn, conn:
                     _require_record_snapshot(conn, COMPANY_RECORD_SQL, record_id, expected)
                 if make_backup("before_delete_company") is None:
                     raise RuntimeError("Не удалось создать резервную копию.")
-                with connect() as conn:
+                with closing(connect()) as conn, conn:
                     conn.execute(db.BEGIN_IMMEDIATE_SQL)
+                    _require_delete_target(self, record_id, expected)
                     _require_record_snapshot(conn, COMPANY_RECORD_SQL, record_id, expected)
                     deleted = conn.execute(
                         "DELETE FROM companies WHERE id=? AND assistant_source_id IS NULL "
@@ -315,7 +323,7 @@ class CompaniesTab(BaseTab):
                 and self._form_snapshot == self._form_signature()):
             return True
         try:
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute(db.BEGIN_IMMEDIATE_SQL)
                 source = _require_record_snapshot(conn, COMPANY_RECORD_SQL, self.current_id, self._loaded_record)
                 if source and source["assistant_source_id"]:
@@ -604,16 +612,30 @@ class HousesTab(BaseTab):
         if not has_record:
             self._clear_form()
 
+    def _restore_company_filter(self, previous):
+        blocked = self.company_filter.blockSignals(True)
+        try:
+            self.company_filter.setCurrentIndex(self.company_filter.findData(previous))
+        finally:
+            self.company_filter.blockSignals(blocked)
+
     def _on_company_filter_changed(self):
         previous = getattr(self, "_selected_company_filter_id", None)
         if not self._commit_form_before_load():
-            self.company_filter.blockSignals(True)
-            self.company_filter.setCurrentIndex(max(0, self.company_filter.findData(previous)))
-            self.company_filter.blockSignals(False)
+            self._restore_company_filter(previous)
+            return
+        previous_house = self.current_id
+        self.current_id = None
+        try:
+            self.refresh()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            self.current_id = previous_house
+            self._restore_company_filter(previous)
+            if hasattr(self, "add_button"):
+                self.add_button.setEnabled(previous is not None)
+            self._handle_save_error("Не удалось загрузить дома", exc)
             return
         self._selected_company_filter_id = self.company_filter.currentData()
-        self.current_id = None
-        self.refresh()
 
     def reload_companies(self):
         old_filter = self.company_filter.currentData()
@@ -661,9 +683,9 @@ class HousesTab(BaseTab):
         if not self._commit_form_before_load():
             return
         cid = self.company_filter.currentData()
+        records = db.rows("SELECT * FROM houses WHERE company_id=? ORDER BY address", (cid,)) if cid else []
         if hasattr(self, "add_button"):
             self.add_button.setEnabled(cid is not None)
-        records = db.rows("SELECT * FROM houses WHERE company_id=? ORDER BY address", (cid,)) if cid else []
         self._replace_record_list(records, self._house_list_item, auto_select=True)
 
     def _load_current(self):
@@ -744,12 +766,14 @@ class HousesTab(BaseTab):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         ) == QMessageBox.Yes:
             try:
-                with connect() as conn:
+                _require_delete_target(self, record_id, expected)
+                with closing(connect()) as conn, conn:
                     _require_record_snapshot(conn, HOUSE_RECORD_SQL, record_id, expected)
                 if make_backup("before_delete_house") is None:
                     raise RuntimeError("Не удалось создать резервную копию.")
-                with connect() as conn:
+                with closing(connect()) as conn, conn:
                     conn.execute(db.BEGIN_IMMEDIATE_SQL)
+                    _require_delete_target(self, record_id, expected)
                     _require_record_snapshot(conn, HOUSE_RECORD_SQL, record_id, expected)
                     deleted = conn.execute(
                         "DELETE FROM houses WHERE id=? AND assistant_source_id IS NULL "
@@ -873,7 +897,7 @@ class HousesTab(BaseTab):
             total = to_float(self.area.text())
 
         try:
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute(db.BEGIN_IMMEDIATE_SQL)
                 source = _require_record_snapshot(conn, HOUSE_RECORD_SQL, self.current_id, self._loaded_record)
                 if source and source["assistant_source_id"]:

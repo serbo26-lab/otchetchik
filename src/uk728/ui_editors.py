@@ -563,15 +563,18 @@ class BaseTab(QWidget):
     def _replace_record_list(self, records, make_item, *, auto_select=False):
         """Rebuild a list without transient selection events or stale binding."""
         target_id = self.current_id
+        prepared = []
+        for record in records:
+            item = make_item(record)
+            item.setData(Qt.UserRole, record["id"])
+            prepared.append((record["id"], item))
         blocked = self.list.blockSignals(True)
         try:
             self.list.clear()
             select_row = -1
-            for record in records:
-                item = make_item(record)
-                item.setData(Qt.UserRole, record["id"])
+            for record_id, item in prepared:
                 self.list.addItem(item)
-                if record["id"] == target_id:
+                if record_id == target_id:
                     select_row = self.list.count() - 1
         finally:
             self.list.blockSignals(blocked)
