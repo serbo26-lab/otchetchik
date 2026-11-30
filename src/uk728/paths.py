@@ -113,6 +113,13 @@ def _matching_latest_backup(src: Path) -> Path | None:
     return None
 
 
+def finalize_standalone_copy(conn: sqlite3.Connection) -> None:
+    """A portable snapshot must not depend on a WAL or SHM companion."""
+    mode = conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0]
+    if mode.lower() != "delete":
+        raise RuntimeError("Не удалось создать автономную копию SQLite.")
+
+
 def make_backup(reason: str = "auto", *, reuse_existing: bool = False) -> Path | None:
     src = db_path()
     if not src.exists():
@@ -135,6 +142,7 @@ def make_backup(reason: str = "auto", *, reuse_existing: bool = False) -> Path |
                                        uri=True, timeout=30)) as source,
               closing(sqlite3.connect(str(temporary), timeout=30)) as destination):
             source.backup(destination)
+            finalize_standalone_copy(destination)
             if destination.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise RuntimeError("Резервная копия SQLite не прошла проверку целостности.")
         os.replace(temporary, out)
