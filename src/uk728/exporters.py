@@ -8,7 +8,7 @@ from xml.sax.saxutils import escape
 from .db import load_report_bundle
 from .signing_export import append_excel, append_pdf, append_word
 from .paths import export_dir, safe_filename
-from .utils import balance_text, format_date, is_full_year, money, to_float
+from .utils import balance_text, finite_total, format_date, is_full_year, money, to_float
 
 OWNER_PAYER_TYPE = "Собственники"
 REPORT_TITLE = "ОТЧЕТ"
@@ -94,13 +94,11 @@ def _financial_rows(bundle: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _content_rows(bundle: dict[str, Any]) -> list[list[Any]]:
     content_data = []
-    total_plan = 0.0
-    total_actual = 0.0
+    total_plan = finite_total(item.get("plan_cost") for item in bundle["content"])
+    total_actual = finite_total(item.get("actual_cost") for item in bundle["content"])
     for i, item in enumerate(bundle["content"], 1):
         plan_cost = to_float(item.get("plan_cost"))
         actual_cost = to_float(item.get("actual_cost"))
-        total_plan += plan_cost
-        total_actual += actual_cost
         content_data.append([i, item.get("name", ""), item.get("unit", ""), money(item.get("unit_price")), money(item.get("plan_qty")), money(plan_cost), money(item.get("actual_qty")), money(actual_cost)])
     content_data.append([TOTAL_LABEL, "", "", "", "", money(total_plan), "", money(total_actual)])
     return content_data
@@ -108,9 +106,8 @@ def _content_rows(bundle: dict[str, Any]) -> list[list[Any]]:
 
 def _repair_rows(bundle: dict[str, Any]) -> list[list[Any]]:
     repair_data = []
-    total_repair = 0.0
+    total_repair = finite_total(item.get("cost") for item in bundle["repair"])
     for i, item in enumerate(bundle["repair"], 1):
-        total_repair += to_float(item.get("cost"))
         repair_data.append([i, item.get("name", ""), item.get("basis", ""), money(item.get("cost")), item.get("volume", ""), item.get("act_details", "")])
     repair_data.append([TOTAL_LABEL, "", "", money(total_repair), "", ""])
     return repair_data
@@ -119,11 +116,10 @@ def _repair_rows(bundle: dict[str, Any]) -> list[list[Any]]:
 def _financial_table_rows(bundle: dict[str, Any]) -> list[list[Any]]:
     fin_rows = _financial_rows(bundle)
     fin_data = []
-    total = {"debt_start": 0.0, "accrued": 0.0, "paid": 0.0, "debt_end": 0.0}
+    total = {key: finite_total(fin.get(key) for fin in fin_rows)
+             for key in ("debt_start", "accrued", "paid", "debt_end")}
     for i, fin in enumerate(fin_rows, 1):
         name = OWNER_PAYMENTS_LABEL if fin.get("payer_type") == OWNER_PAYER_TYPE else TENANT_PAYMENTS_LABEL
-        for key in total:
-            total[key] += to_float(fin.get(key))
         fin_data.append([i, name, money(fin.get("debt_start")), money(fin.get("accrued")), money(fin.get("paid")), money(fin.get("debt_end"))])
     fin_data.append([TOTAL_LABEL, "", money(total["debt_start"]), money(total["accrued"]), money(total["paid"]), money(total["debt_end"])])
     return fin_data
