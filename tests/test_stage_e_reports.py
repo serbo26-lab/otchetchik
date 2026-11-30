@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QDialog
 
-from src.uk728 import db
+from src.uk728 import db, paths
 from src.uk728.app import MainWindow
 from src.uk728.reports_ui import AddFromReferenceDialog, CreateReportDialog
 from src.uk728.report_review import inspect_report, bundle_fingerprint
@@ -102,6 +102,24 @@ class ReportWorkflowTests(TestCase):
         self.page.recalc_management_total()
         self.assertEqual(self.page.management_cost.text(), "30")
         self.page.flush_autosave()
+
+    def test_calculated_cost_overflow_rolls_back_all_report_edits(self):
+        self.page.notes.setPlainText("Учебное изменение")
+        self.page.add_content_row({"name": "Учебная работа", "unit_price": 1e308,
+                                   "plan_qty": 2, "actual_qty": 0})
+        self.page.content_table.set_value(0, 6, "")
+        self.page._autosave_timer.stop()
+        before = paths._logical_digest(paths.db_path())
+        with self.assertRaisesRegex(ValueError, "переполнение"):
+            self.page.flush_autosave()
+        self.assertEqual(paths._logical_digest(paths.db_path()), before)
+        self.assertTrue(self.page._dirty_report)
+        self.assertEqual(self.page.notes.toPlainText(), "Учебное изменение")
+        self.page.content_table.set_value(0, 4, "10")
+        self.page.flush_autosave()
+        bundle = db.load_report_bundle(self.report_id)
+        self.assertEqual(bundle["content"][0]["plan_cost"], 20)
+        self.assertEqual(bundle["report"]["notes"], "Учебное изменение")
 
     def test_report_context_and_six_stages(self):
         self.assertEqual(self.page.report_tabs.count(), 6)
