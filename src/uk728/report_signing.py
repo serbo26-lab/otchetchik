@@ -141,8 +141,10 @@ def _require_previous(conn, report_id, expected_snapshot):
 
 def save_selection(report_id, signing_date, selected_ids, *, expected_context=None,
                    expected_snapshot=None, privacy="full", insert_images=False):
-    if privacy not in PRIVACY_MODES:
+    if not isinstance(privacy, str) or privacy not in PRIVACY_MODES:
         raise ValueError(INVALID_PRIVACY)
+    if not isinstance(insert_images, bool):
+        raise ValueError(INVALID_SNAPSHOT)
     day = iso_date(signing_date)
     if not day:
         raise ValueError("Укажите корректную дату подписания.")
@@ -162,7 +164,7 @@ def save_selection(report_id, signing_date, selected_ids, *, expected_context=No
         if any(ident not in available for ident in ids):
             raise ValueError("Подписант не относится к отчету или не уполномочен на указанную дату.")
         snapshot = {"date": day, "context": context, "people": [available[ident] for ident in ids],
-                    "privacy": privacy, "insert_images": bool(insert_images)}
+                    "privacy": privacy, "insert_images": insert_images}
         _capture_images(conn, snapshot, report["company_id"])
         conn.execute("""INSERT INTO report_signing(report_id,snapshot_json) VALUES(?,?)
             ON CONFLICT(report_id) DO UPDATE SET snapshot_json=excluded.snapshot_json
