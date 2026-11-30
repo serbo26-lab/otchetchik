@@ -8,7 +8,7 @@ from xml.sax.saxutils import escape
 from .db import load_report_bundle
 from .signing_export import append_excel, append_pdf, append_word
 from .paths import export_dir, safe_filename
-from .utils import balance_text, finite_total, format_date, is_full_year, money, to_float
+from .utils import balance_text, finite_total, format_date, is_full_year, money, to_float, validate_claim_counts
 
 OWNER_PAYER_TYPE = "Собственники"
 REPORT_TITLE = "ОТЧЕТ"
@@ -174,9 +174,10 @@ def _write_xlsx_table(ws, r, headers, data, widths_count, styles):
 
 def _export_bundle(report_id: int, bundle: dict[str, Any] | None) -> dict[str, Any]:
     if bundle is None:
-        return load_report_bundle(report_id)
+        bundle = load_report_bundle(report_id)
     if bundle["report"]["id"] != report_id:
         raise ValueError("Снимок относится к другому отчету.")
+    validate_claim_counts(bundle.get("claims") or {})
     return bundle
 
 
