@@ -381,6 +381,35 @@ class ReportWorkflowTests(TestCase):
         self.assertEqual(len(saved["content"]), 1)
         self.assertEqual(int(self.page.content_table.value(0, 0)), saved["content"][0]["id"])
 
+    def test_finance_payer_identity_cannot_be_cleared_renamed_or_removed(self):
+        page = self.page
+        table = page.finance_table
+        table.set_value(1, 3, "875")
+        page.flush_autosave()
+        before = db.load_report_bundle(self.report_id)
+        original = [table.value(1, col) for col in range(table.columnCount())]
+        page.notes.setPlainText("Synthetic pending change")
+        try:
+            for invalid in ("", "Synthetic replacement"):
+                with self.subTest(payer=invalid):
+                    table.set_value(1, 1, invalid)
+                    with self.assertRaisesRegex(ValueError, "плательщик"):
+                        page.flush_autosave()
+                    self.assertEqual(db.load_report_bundle(self.report_id), before)
+            table.removeRow(1)
+            with self.assertRaisesRegex(ValueError, "состав плательщиков"):
+                page.flush_autosave()
+            self.assertEqual(db.load_report_bundle(self.report_id), before)
+        finally:
+            if table.rowCount() == 1:
+                table.insertRow(1)
+            for col, value in enumerate(original):
+                table.set_value(1, col, value)
+            page.flush_autosave()
+        saved = db.load_report_bundle(self.report_id)
+        self.assertEqual(saved["financials"], before["financials"])
+        self.assertEqual(saved["report"]["notes"], "Synthetic pending change")
+
     def test_creation_period_validation_and_full_year_reset(self):
         dialog = CreateReportDialog(2025)
         self.addCleanup(dialog.close)
