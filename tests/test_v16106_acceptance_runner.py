@@ -52,7 +52,10 @@ class AcceptanceRunnerTests(unittest.TestCase):
 
     def test_callback_capture_restores_hook_on_failure(self):
         previous = sys.excepthook
-        with self.assertRaisesRegex(ValueError, "synthetic failure"):
+        def fail_inside_capture():
             with capture_unhandled_exceptions():
                 raise ValueError("synthetic failure")
+
+        with self.assertRaisesRegex(ValueError, "synthetic failure"):
+            fail_inside_capture()
         self.assertIs(sys.excepthook, previous)
