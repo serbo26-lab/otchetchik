@@ -35,11 +35,11 @@ class StorageRefactoringTests(unittest.TestCase):
         self.assertFalse(same_business_data(old, {"name": "", "cost": "invalid", "position": 1}, keys))
         self.assertFalse(same_business_data(old, {"name": "changed", "cost": 2, "position": 1}, keys))
 
-    def test_numeric_comparison_preserves_unordered_float_semantics(self):
+    def test_nonfinite_numbers_never_compare_as_unchanged(self):
         for old, new in ((float("nan"), 1.0), (1.0, float("nan")),
                          (float("inf"), float("inf")), (float("-inf"), float("-inf"))):
             with self.subTest(old=old, new=new):
-                self.assertTrue(same_business_data({"cost": old}, {"cost": new}, ("cost",)))
+                self.assertFalse(same_business_data({"cost": old}, {"cost": new}, ("cost",)))
         self.assertFalse(same_business_data(
             {"cost": float("inf")}, {"cost": 1.0}, ("cost",)
         ))
@@ -141,6 +141,29 @@ class StorageRefactoringTests(unittest.TestCase):
                 "SELECT id,position FROM template_items WHERE template_id=? ORDER BY position", (template,)
             ))
             self.assertEqual([tuple(row) for row in records], [(new[0][1], 1), (first, 2)])
+
+
+    def test_invalid_calculated_amounts_rejected_before_any_row_write(self):
+        for table, field in (("report_content_items", "plan_cost"),
+                             ("report_repair_items", "cost"),
+                             ("report_management_items", "cost")):
+            with self.subTest(table=table), closing(db.connect()) as conn:
+                with conn:
+                    conn.execute(f"INSERT INTO {table}(report_id,name) VALUES(?,?)",
+                                 (self.report, "Synthetic original"))
+                original = dict(conn.execute(f"SELECT * FROM {table} WHERE report_id=?",
+                                             (self.report,)).fetchone())
+                baseline = conn.total_changes
+                for bad in (float("inf"), float("nan"), "invalid"):
+                    with self.subTest(bad=bad):
+                        changed = {**original, "name": "Synthetic edit"}
+                        invalid = {**original, "id": None, field: bad}
+                        with self.assertRaisesRegex(ValueError, "переполнение"):
+                            sync_report_rows(conn, table, self.report, [changed, invalid])
+                        self.assertEqual(conn.total_changes, baseline)
+                        self.assertEqual(dict(conn.execute(
+                            f"SELECT * FROM {table} WHERE report_id=?", (self.report,)
+                        ).fetchone()), original)
 
 
 if __name__ == "__main__":
