@@ -17,6 +17,7 @@ PRIVACY_MODES = {
 HIDDEN = "Данные скрыты в целях безопасности персональных данных"
 SIGNATURE_LINE = "________________"
 INVALID_PRIVACY = "Неизвестный режим скрытия реквизитов."
+INVALID_SNAPSHOT = "Некорректный снимок подписантов. Повторно выберите подписантов."
 
 
 def available_people(conn, report, signing_date):
@@ -90,28 +91,47 @@ def _public_person(person, privacy, insert_images):
     }
 
 
+def _valid_public_person(person):
+    return (isinstance(person, dict)
+            and person.get("side") in ("company", "house")
+            and all(isinstance(person.get(key), str) for key in ("name", "position", "role")))
+
+
+def _validate_public_snapshot(snapshot):
+    if not isinstance(snapshot, dict):
+        raise ValueError(INVALID_SNAPSHOT)
+    privacy = snapshot.get("privacy", "full")
+    if not isinstance(privacy, str) or privacy not in PRIVACY_MODES:
+        raise ValueError(INVALID_PRIVACY)
+    if not isinstance(snapshot.get("insert_images", False), bool):
+        raise ValueError(INVALID_SNAPSHOT)
+    people = snapshot.get("people")
+    if not isinstance(people, list) or not people or not all(map(_valid_public_person, people)):
+        raise ValueError(INVALID_SNAPSHOT)
+    day = snapshot.get("date")
+    if not isinstance(day, str) or not parse_date(day):
+        raise ValueError(INVALID_SNAPSHOT)
+
+
 def public_block(snapshot):
     """Allowlist output fields; hidden personal data and images never enter renderers."""
-    if not snapshot:
+    if snapshot is None or snapshot == {}:
         return {}
+    _validate_public_snapshot(snapshot)
     privacy = snapshot.get("privacy", "full")
-    if privacy not in PRIVACY_MODES:
-        raise ValueError(INVALID_PRIVACY)
-    insert_images = bool(snapshot.get("insert_images"))
+    insert_images = snapshot.get("insert_images", False)
+    has_company = any(person["side"] == "company" for person in snapshot["people"])
     return {"date": snapshot["date"],
             "people": [_public_person(person, privacy, insert_images) for person in snapshot["people"]],
-            "stamp": snapshot.get("stamp") if insert_images and privacy != "all_identity" else None}
+            "stamp": snapshot.get("stamp") if insert_images and has_company and privacy != "all_identity" else None}
 
 def verify_snapshot(bundle):
     snapshot = bundle.get("signing")
-    if not snapshot:
+    if snapshot is None or snapshot == {}:
         return
+    _validate_public_snapshot(snapshot)
     if snapshot.get("context") != report_context(bundle["report"]):
         raise ValueError("Изменился период или объект отчета. Повторно выберите подписантов либо уберите блок.")
-    if not parse_date(snapshot.get("date")) or not snapshot.get("people"):
-        raise ValueError("Некорректный снимок подписантов. Повторно выберите подписантов.")
-    if snapshot.get("privacy", "full") not in PRIVACY_MODES:
-        raise ValueError(INVALID_PRIVACY)
 
 
 def _require_previous(conn, report_id, expected_snapshot):
