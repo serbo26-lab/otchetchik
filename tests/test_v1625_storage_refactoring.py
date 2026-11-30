@@ -166,5 +166,26 @@ class StorageRefactoringTests(unittest.TestCase):
                         ).fetchone()), original)
 
 
+    def test_invalid_template_cost_rejected_before_any_write(self):
+        tid = db.execute("INSERT INTO templates(name) VALUES(?)", ("Synthetic template",))
+        payload = {"work_item_id": None, "name": "Synthetic item", "unit": "шт.",
+                   "unit_price": 10, "plan_qty": 2}
+        with closing(db.connect()) as conn:
+            with conn:
+                inserted = save_template(conn, tid, "Synthetic template", "Содержание", "", [payload])
+            first = inserted[0][1]
+            baseline = conn.total_changes
+            for price, quantity in (("invalid", 2), (float("nan"), 2),
+                                    (float("inf"), 2), (1e308, 2)):
+                with self.subTest(price=price, quantity=quantity):
+                    rows = [{**payload, "id": first, "name": "Synthetic edit"},
+                            {**payload, "unit_price": price, "plan_qty": quantity}]
+                    with self.assertRaisesRegex(ValueError, "некорректное число"):
+                        save_template(conn, tid, "Changed title", "Содержание", "", rows)
+                    self.assertEqual(conn.total_changes, baseline)
+                    self.assertEqual(conn.execute("SELECT name FROM template_items WHERE id=?",
+                                                  (first,)).fetchone()[0], "Synthetic item")
+
+
 if __name__ == "__main__":
     unittest.main()
