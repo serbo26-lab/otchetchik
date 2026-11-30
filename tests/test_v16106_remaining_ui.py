@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from PySide6.QtCore import Qt, QPoint
+from PySide6.QtCore import Qt, QPoint, QCoreApplication, QEvent
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMenu, QMessageBox, QStyleOptionViewItem
@@ -221,6 +221,17 @@ class RemainingUIAuditTests(unittest.TestCase):
         page.flush_autosave()
         bundle = db.load_report_bundle(report)
         self.assertEqual([len(bundle[key]) for key in ("content", "repair", "management")], [1, 1, 1])
+
+    def test_window_destroyed_before_layout_timer_does_not_run_callback(self):
+        window = MainWindow()
+        self.assertTrue(window._layout_timer.isActive())
+        from scripts.run_ui_tests import capture_unhandled_exceptions
+        with capture_unhandled_exceptions() as errors:
+            window.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.app.processEvents()
+            QTest.qWait(50)
+        self.assertEqual(errors, [])
 
     def test_context_refresh_survives_sqlite_exception(self):
         window = MainWindow()
