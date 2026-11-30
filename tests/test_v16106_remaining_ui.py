@@ -109,10 +109,16 @@ class RemainingUIAuditTests(unittest.TestCase):
         preview.set_value(0, 0, "Учебный предпросмотр")
         seen = []
 
-        def capture(menu, *_args):
-            seen.append([action.text() for action in menu.actions()])
+        class RecordingMenu(QMenu):
+            def exec(self, *_args):
+                seen.append([action.text() for action in self.actions()])
+                return None
 
-        with patch.object(QMenu, "exec", new=capture):
+        # Replace the constructor at the Python call site. Patching the
+        # overloaded native QMenu.exec on the Qt class did not intercept
+        # the blocking call on Windows.
+        with patch("src.uk728.ui_editors.QMenu", RecordingMenu), \
+             patch("src.uk728.mass_apply_ui.QMenu", RecordingMenu):
             normal._menu(QPoint(1, 1))
             preview._menu(QPoint(1, 1))
         self.assertIn("Вставить", seen[0])
