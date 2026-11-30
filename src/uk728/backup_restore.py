@@ -231,9 +231,31 @@ def _verify_pending_snapshot(snapshot, record):
     if not snapshot.is_file() or _sha256(snapshot) != record.get("sha256"):
         raise ValueError("Подготовленная копия была изменена или пропала. Текущая база не затронута.")
     expected = record.get("summary", {}).get("logical_digest")
-    details = verify_backup(snapshot, include_digest=expected is not None)
+    details = verify_backup(snapshot, include_digest=True)
     if expected is not None and details["logical_digest"] != expected:
         raise ValueError("Подготовленная копия была изменена. Текущая база не затронута.")
+    return details["logical_digest"]
+
+
+def _copy_database(source, destination):
+    with (closing(_read_only(source)) as original,
+          closing(sqlite3.connect(str(destination), timeout=30)) as target):
+        original.backup(target)
+
+
+def _verify_restored_data(path, expected):
+    if verify_backup(path, include_digest=True)["logical_digest"] != expected:
+        raise ValueError("Восстановленные данные не совпадают с проверенной копией.")
+
+
+def _restore_new_database(snapshot, live, expected):
+    temporary = live.with_name(".restore_new_" + uuid.uuid4().hex + ".db")
+    try:
+        _copy_database(snapshot, temporary)
+        _verify_restored_data(temporary, expected)
+        os.replace(temporary, live)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def apply_pending_restore() -> Path | None:
@@ -252,23 +274,21 @@ def apply_pending_restore() -> Path | None:
         if guard is None:
             raise RuntimeError("Не удалось защитить текущую базу перед восстановлением.")
         verify_backup(guard)
-    _verify_pending_snapshot(snapshot, record)
-    try:
+    expected = _verify_pending_snapshot(snapshot, record)
+    if guard is None:
+        _restore_new_database(snapshot, live, expected)
+    else:
         # SQLite's online backup API manages existing WAL files correctly.
-        # It is safer than replacing only .db while -wal/-shm may be present.
-        with (closing(_read_only(snapshot)) as original,
-              closing(sqlite3.connect(str(live), timeout=30)) as destination):
-            original.backup(destination)
-        verify_backup(live)
-    except Exception:
-        # If the destination was touched and a guard exists, attempt rollback.
-        # On a second failure, abort startup; do not open a possibly damaged DB.
-        if guard is not None:
-            with (closing(_read_only(guard)) as old,
-                  closing(sqlite3.connect(str(live), timeout=30)) as destination):
-                old.backup(destination)
-            verify_backup(live)
-        raise
+        # Verify actual contents, not only schema and structural integrity.
+        guard_digest = verify_backup(guard, include_digest=True)["logical_digest"]
+        try:
+            _copy_database(snapshot, live)
+            _verify_restored_data(live, expected)
+        except Exception:
+            # On a second failure abort startup and preserve the guard.
+            _copy_database(guard, live)
+            _verify_restored_data(live, guard_digest)
+            raise
     # Removing the marker last makes an interrupted restore retryable.
     _marker_path().unlink()
     snapshot.unlink(missing_ok=True)
