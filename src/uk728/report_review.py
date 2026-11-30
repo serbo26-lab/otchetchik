@@ -10,6 +10,7 @@ from math import isfinite
 from typing import Any
 
 from .report_signing import verify_snapshot
+from .utils import finite_total
 
 
 def _date(value: Any) -> date | None:
@@ -139,6 +140,23 @@ def _check_numbers(bundle, report, house, errors):
                 errors.append(f"{section}: строка {index} содержит некорректное число.")
 
 
+def _check_totals(bundle, errors):
+    sections = (
+        ("Содержание", "content", ("plan_cost", "actual_cost")),
+        ("Текущий ремонт", "repair", ("cost",)),
+        ("Управление", "management", ("cost",)),
+        ("Начисления", "financials", ("debt_start", "accrued", "paid", "debt_end")),
+    )
+    for section, key, fields in sections:
+        entries = bundle.get(key) or []
+        for field in fields:
+            try:
+                finite_total(item.get(field) for item in entries)
+            except ValueError:
+                errors.append(f"{section}: итоговая сумма превышает допустимый числовой диапазон.")
+                break
+
+
 def _incomplete_imported_repair(item):
     return (str(item.get("source") or "").startswith("assistant-work-list:")
             and (not str(item.get("basis") or "").strip()
@@ -223,6 +241,7 @@ def inspect_report(bundle: dict[str, Any]) -> dict[str, Any]:
     year, start = _check_period(report, errors, warnings)
     _check_previous(bundle, report, start, warnings)
     _check_numbers(bundle, report, house, errors)
+    _check_totals(bundle, errors)
     counts = _check_sections(bundle, errors, warnings)
     _check_imported_work(bundle, warnings)
     _check_management(bundle, report, counts, warnings)
