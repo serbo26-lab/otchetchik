@@ -20,18 +20,21 @@ def to_float(value: Any, default: float = 0.0) -> float:
         return default
 
 
+INVALID_RECORD_ID = "Некорректный идентификатор записи."
+
+
 def record_id(value: Any, *, allow_empty: bool = False) -> int:
     """SQLite identities are exact integers, not rounded numeric amounts."""
     if allow_empty and (value is None or type(value) in (int, str) and value in ("", 0, "0")):
         return 0
     if isinstance(value, bool) or not isinstance(value, (int, str)):
-        raise ValueError("Некорректный идентификатор записи.")
+        raise ValueError(INVALID_RECORD_ID)
     raw = str(value).strip()
     if not raw.isascii() or not raw.isdecimal() or len(raw) > 19:
-        raise ValueError("Некорректный идентификатор записи.")
+        raise ValueError(INVALID_RECORD_ID)
     result = int(raw)
     if not 0 < result <= 2**63 - 1:
-        raise ValueError("Некорректный идентификатор записи.")
+        raise ValueError(INVALID_RECORD_ID)
     return result
 
 

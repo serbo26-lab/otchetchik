@@ -269,17 +269,22 @@ def read_preview(report_id: int) -> Preview:
     )
 
 
+def _selection_pair(pair):
+    if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+        raise WorkListImportError("Некорректный формат выбора позиции.")
+    section, unit = pair
+    if not isinstance(section, str) or section not in SECTIONS or not isinstance(unit, str):
+        raise WorkListImportError("Неверный раздел отчёта.")
+    return section, unit.strip()
+
+
 def _requested_rows(preview, selections):
     candidates = {c.item_id: c for c in preview.items}
     if set(selections) - set(candidates):
         raise WorkListImportError("В выборе обнаружены посторонние позиции.")
     requested = []
     for item_id, pair in selections.items():
-        if not isinstance(pair, (tuple, list)) or len(pair) != 2:
-            raise WorkListImportError("Некорректный формат выбора позиции.")
-        section, unit = pair
-        if section not in SECTIONS or not isinstance(unit, str):
-            raise WorkListImportError("Неверный раздел отчёта.")
+        section, unit = _selection_pair(pair)
         if section == SKIP:
             continue
         candidate = candidates[item_id]

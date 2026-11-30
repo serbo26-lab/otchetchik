@@ -10,7 +10,7 @@ from math import isfinite
 from typing import Any
 
 from .report_signing import verify_snapshot
-from .utils import finite_total, validate_claim_counts
+from .utils import finite_total, record_id, validate_claim_counts
 
 CONTENT_SECTION = "Содержание"
 REPAIR_SECTION = "Текущий ремонт"
@@ -94,8 +94,8 @@ def _check_period_dates(report, year, errors, warnings):
 
 def _check_period(report, errors, warnings):
     try:
-        year = int(report.get("year") or 0)
-    except (ValueError, TypeError, OverflowError):
+        year = record_id(report.get("year"))
+    except ValueError:
         year = 0
     if not 2000 <= year <= 2100:
         errors.append("Некорректный отчетный год.")
@@ -228,6 +228,23 @@ def _check_imported_work(bundle, warnings):
         )
 
 
+def _check_content_products(bundle, warnings):
+    # Appendix 2 specifies columns 6 = 4 × 5 and 8 = 4 × 7.
+    # Explicit/manual figures are preserved, but deviations must be visible.
+    for index, item in enumerate(bundle.get("content") or [], 1):
+        fields = ("unit_price", "plan_qty", "actual_qty", "plan_cost", "actual_cost")
+        if not _valid_numbers(item, fields):
+            continue
+        price = _number(item.get("unit_price"))
+        for qty, cost, column in (("plan_qty", "plan_cost", 6), ("actual_qty", "actual_cost", 8)):
+            expected = price * _number(item.get(qty))
+            if abs(expected - _number(item.get(cost))) > 0.01:
+                warnings.append(
+                    f"Содержание: строка {index}, графа {column} отличается от произведения "
+                    "цены и количества. Проверьте введенную стоимость."
+                )
+
+
 def _check_management(bundle, report, counts, warnings):
     management_total = _number(report.get("management_cost"))
     if counts["management"]:
@@ -259,6 +276,7 @@ def inspect_report(bundle: dict[str, Any]) -> dict[str, Any]:
     _check_totals(bundle, errors)
     counts = _check_sections(bundle, errors, warnings)
     _check_imported_work(bundle, warnings)
+    _check_content_products(bundle, warnings)
     _check_management(bundle, report, counts, warnings)
     try:
         verify_snapshot(bundle)

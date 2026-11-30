@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from copy import copy
+from math import ceil
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
@@ -9,7 +11,7 @@ from .db import load_report_bundle
 from .report_review import validate_export_numbers
 from .signing_export import append_excel, append_pdf, append_word
 from .paths import export_dir, safe_filename
-from .utils import balance_text, finite_total, format_date, is_full_year, money, to_float, validate_claim_counts
+from .utils import balance_text, finite_total, format_date, is_full_year, money, record_id, to_float, validate_claim_counts
 
 OWNER_PAYER_TYPE = "Собственники"
 REPORT_TITLE = "ОТЧЕТ"
@@ -19,13 +21,84 @@ TOTAL_LABEL = "ИТОГО"
 NUMBER_LABEL = "N п/п"
 REPAIR_HEADING = "2. За отчетный период выполнены следующие работы по текущему ремонту общего имущества собственников помещений в многоквартирном доме:"
 MANAGEMENT_HEADING = "3. Стоимость услуг по управлению многоквартирным домом, оказанных за отчетный период:"
-CLAIMS_HEADING = "4. Сведения о претензионно-исковой работе:"
-FINANCIAL_HEADING = "5. Сведения о начислениях и поступлении средств за отчетный период:"
+CLAIMS_HEADING = (
+    "4. Сведения о претензионно-исковой работе в отношении собственников и "
+    "нанимателей помещений в многоквартирном доме, имеющих задолженность по "
+    "оплате за жилое помещение и (или) коммунальные услуги:"
+)
+FINANCIAL_HEADING = (
+    "5. Сведения о начислениях лица, осуществляющего управление многоквартирным "
+    "домом, собственникам и нанимателям помещений в многоквартирном доме за "
+    "выполненные работы (оказанные услуги) по содержанию, управлению и текущему "
+    "ремонту общего имущества многоквартирного дома, в том числе за оказанные "
+    "дополнительные услуги (оказываемые на основании решений общего собрания "
+    "собственников помещений в многоквартирном доме), о поступлении средств от "
+    "собственников и нанимателей помещений в многоквартирном доме за указанные "
+    "работы (услуги) за отчетный период:"
+)
 OWNER_PAYMENTS_LABEL = "Платежи собственников помещений в многоквартирном доме"
 TENANT_PAYMENTS_LABEL = "Платежи нанимателей помещений в многоквартирном доме"
 PAYMENT_TYPE_LABEL = "Вид платежа"
 WORD_TABLE_STYLE = "Table Grid"
-COST_LABEL = "Стоимость"
+CONTENT_HEADERS = [NUMBER_LABEL, "Наименование работы (услуги)", "Ед. изм.",
+                   "Цена единицы, руб.", "Количество по перечню",
+                   "Стоимость по перечню, руб. (графы 4 × 5)",
+                   "Выполнено, количество", "Стоимость выполнено, руб. (графы 4 × 7)"]
+REPAIR_HEADERS = [NUMBER_LABEL, "Наименование работы", "Основание проведения",
+                  "Стоимость работы, руб.", "Объем выполненных работ с единицами измерения",
+                  "Реквизиты акта выполненных работ или адрес сайта, где размещен акт (при наличии подписанного акта)"]
+CLAIMS_HEADERS = [NUMBER_LABEL, "Количество направленных претензий потребителям-должникам",
+                  "Количество направленных исковых заявлений, заявлений на выдачу судебного приказа",
+                  "Общая сумма поступивших денежных средств по исковым заявлениям и судебным приказам, "
+                  "поданным в отчетном периоде и исполненным в принудительном порядке, "
+                  "в том числе исполненных после отчетного периода, руб."]
+FINANCIAL_HEADERS = [NUMBER_LABEL, PAYMENT_TYPE_LABEL, "Задолженность на начало отчетного периода, руб.",
+                     "Размер начисленных средств, руб.", "Размер поступивших средств, руб.",
+                     "Задолженность на 1 января периода, следующего за отчетным, руб."]
+AREA_LABEL = ("Общая площадь жилых и нежилых помещений в многоквартирном доме, "
+              "принадлежащих собственникам жилых и нежилых помещений")
+AREA_QUALIFIER = "(без учета помещений, входящих в состав общего имущества многоквартирного дома)"
+REPAIR_ACCRUAL_LABEL = (
+    "Общий объем денежных средств, подлежащий внесению собственниками помещений в многоквартирном доме "
+    "в качестве платы за текущий ремонт общего имущества многоквартирного дома в составе платы "
+    "за содержание жилого помещения, за отчетный период"
+)
+
+
+def _area_line(house):
+    return f"{AREA_LABEL} {AREA_QUALIFIER}: {money(house.get('total_area', 0))} м²"
+
+
+def _repair_accrual_line(report):
+    return f"{REPAIR_ACCRUAL_LABEL}: {money(report.get('repair_accrual'))} руб."
+
+
+def _row_height(values, widths, *, minimum=18):
+    # Excel does not auto-fit merged cells; estimate wrapped lines conservatively.
+    lines = max((sum(max(1, ceil(len(part) / max(1, int(width * .85))))
+                     for part in str(value or "").split("\n"))
+                 for value, width in zip(values, widths)), default=1)
+    return min(409, max(minimum, 14 * lines + 8))
+
+
+def _fit_pdf_columns(widths, available):
+    total = sum(widths)
+    return [width * min(1, available / total) for width in widths]
+
+
+def _pdf_font():
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    for path in (
+        Path("C:/Windows/Fonts/arial.ttf"), Path("C:/Windows/Fonts/times.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"),
+    ):
+        if path.is_file():
+            pdfmetrics.registerFont(TTFont("UKFont", str(path)))
+            return "UKFont"
+    raise ValueError("Не найден шрифт с поддержкой кириллицы для PDF.")
 
 
 @contextmanager
@@ -128,24 +201,45 @@ def _financial_table_rows(bundle: dict[str, Any]) -> list[list[Any]]:
 
 def _word_table(doc, headers, rows):
     """Write report rows and the final totals row without changing blank cells."""
+    from docx.oxml import OxmlElement
+    from docx.shared import Mm
+
     tbl = doc.add_table(rows=1, cols=len(headers))
     tbl.style = WORD_TABLE_STYLE
+    tbl.autofit = False
+    proportions = {
+        8: (10, 54, 13, 20, 20, 24, 20, 25),
+        6: (10, 48, 34, 24, 28, 42),
+        4: (12, 50, 74, 50),
+    }
+    weights = proportions[len(headers)]
+    page = doc.sections[0]
+    available = (page.page_width - page.left_margin - page.right_margin) / 36000
+    widths = [Mm(available * weight / sum(weights)) for weight in weights]
+    for column, width in zip(tbl.columns, widths):
+        column.width = width
     for i, header in enumerate(headers):
+        tbl.rows[0].cells[i].width = widths[i]
         tbl.rows[0].cells[i].text = header
+    tbl.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
     for values in rows[:-1]:
         row = tbl.add_row().cells
         for i, value in enumerate(values):
+            row[i].width = widths[i]
             row[i].text = str(value)
     row = tbl.add_row().cells
     for i, value in enumerate(rows[-1]):
+        row[i].width = widths[i]
         if value != "":
             row[i].text = str(value)
 
 
 def _write_xlsx_table(ws, r, headers, data, widths_count, styles):
     from openpyxl.styles import Alignment
+    from openpyxl.utils import get_column_letter
 
     bold, header_fill, border, normal = styles
+    widths = [ws.column_dimensions[get_column_letter(c)].width for c in range(1, widths_count + 1)]
     start = r
     for c, h in enumerate(headers, 1):
         cell = ws.cell(r, c, h)
@@ -163,13 +257,14 @@ def _write_xlsx_table(ws, r, headers, data, widths_count, styles):
             cell.font = normal
             cell.border = border
             cell.alignment = Alignment(wrap_text=True, vertical="top")
+        ws.row_dimensions[r].height = _row_height(row_data, widths)
         r += 1
     if not data:
         for c in range(1, widths_count + 1):
             cell = ws.cell(r, c, "")
             cell.border = border
         r += 1
-    ws.row_dimensions[start].height = 42
+    ws.row_dimensions[start].height = _row_height(headers, widths, minimum=42)
     return r
 
 
@@ -178,6 +273,9 @@ def _export_bundle(report_id: int, bundle: dict[str, Any] | None) -> dict[str, A
         bundle = load_report_bundle(report_id)
     if bundle["report"]["id"] != report_id:
         raise ValueError("Снимок относится к другому отчету.")
+    year = record_id(bundle["report"].get("year"))
+    if not 2000 <= year <= 2100:
+        raise ValueError("Некорректный отчетный год.")
     validate_claim_counts(bundle.get("claims") or {})
     validate_export_numbers(bundle)
     return bundle
@@ -200,6 +298,9 @@ def export_xlsx(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path
     ws.title = "Отчет 728пр"
     ws.page_setup.orientation = "portrait"
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
     ws.page_margins.left = 0.3
     ws.page_margins.right = 0.3
     ws.page_margins.top = 0.4
@@ -224,7 +325,7 @@ def export_xlsx(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path
             cell.data_type = "s"
         cell.font = Font(name="Arial", size=size, bold=is_bold)
         cell.alignment = Alignment(wrap_text=True, horizontal="center", vertical="center")
-        ws.row_dimensions[r].height = max(18, 15 * rows)
+        ws.row_dimensions[r].height = _row_height([text], [124], minimum=max(18, 15 * rows))
         r += 1
 
     def section(text: str):
@@ -234,6 +335,7 @@ def export_xlsx(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path
         cell.font = bold
         cell.fill = header_fill
         cell.alignment = Alignment(wrap_text=True, vertical="center")
+        ws.row_dimensions[r].height = _row_height([text], [124])
         r += 1
 
     def table(headers: list[str], data: list[list[Any]], widths_count: int):
@@ -252,22 +354,22 @@ def export_xlsx(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path
     merge_text(f"ОГРН/ИНН: {company.get('ogrn_inn','')}", 10)
     merge_text(f"Лицо, уполномоченное давать разъяснения: {company.get('report_person','')}", 10)
     merge_text(str(company.get("report_contact", "")), 10)
-    merge_text(f"Общая площадь жилых и нежилых помещений: {money(house.get('total_area',0))} м²", 10)
+    merge_text(_area_line(house), 10)
     merge_text(f"Дата размещения отчета: {format_date(report.get('publish_date')) or '________________'}", 10)
     r += 1
 
     section(CONTENT_HEADING)
     content_data = _content_rows(bundle)
-    table([NUMBER_LABEL, "Наименование работы (услуги)", "Ед. изм.", "Цена единицы, руб.", "Кол-во по перечню", "Стоимость по перечню, руб.", "Выполнено, кол-во", "Стоимость выполнено, руб."], content_data, 8)
+    table(CONTENT_HEADERS, content_data, 8)
     r += 1
 
     section(REPAIR_HEADING)
     merge_text(f"Остаток (перерасход, сальдо) на 1 января отчетного периода: {balance_text(report.get('repair_start_balance'))}", 10)
-    merge_text(f"Общий объем денежных средств, подлежащий внесению собственниками за текущий ремонт: {money(report.get('repair_accrual'))} руб.", 10)
+    merge_text(_repair_accrual_line(report), 10)
     merge_text(f"Стоимость работ по текущему ремонту, выполненных за отчетный период: {money(report.get('repair_work_cost'))} руб.", 10)
     merge_text(f"Остаток (перерасход, сальдо) на 31 декабря отчетного периода: {balance_text(report.get('repair_end_balance'))}", 10)
     repair_data = _repair_rows(bundle)
-    table([NUMBER_LABEL, "Наименование работы", "Основание проведения", "Стоимость, руб.", "Объем выполненных работ", "Реквизиты акта или ссылка"], repair_data, 6)
+    table(REPAIR_HEADERS, repair_data, 6)
     r += 1
 
     section(MANAGEMENT_HEADING)
@@ -276,18 +378,21 @@ def export_xlsx(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path
 
     section(CLAIMS_HEADING)
     claims = bundle["claims"] or {}
-    table([NUMBER_LABEL, "Количество претензий", "Количество исковых заявлений / судебных приказов", "Сумма поступивших средств, руб."], [[1, claims.get("pretensions_count", 0), claims.get("lawsuits_count", 0), money(claims.get("recovered_amount", 0))]], 4)
+    table(CLAIMS_HEADERS, [[1, claims.get("pretensions_count", 0), claims.get("lawsuits_count", 0), money(claims.get("recovered_amount", 0))]], 4)
     r += 1
 
     section(FINANCIAL_HEADING)
     fin_data = _financial_table_rows(bundle)
-    table([NUMBER_LABEL, PAYMENT_TYPE_LABEL, "Задолженность на начало периода, руб.", "Размер начисленных средств, руб.", "Размер поступивших средств, руб.", "Задолженность на 1 января следующего периода, руб."], fin_data, 6)
+    table(FINANCIAL_HEADERS, fin_data, 6)
 
     append_excel(ws, r + 1, bundle)
 
     for row in ws.iter_rows():
         for cell in row:
-            cell.alignment = cell.alignment.copy(wrap_text=True, vertical="top")
+            alignment = copy(cell.alignment)
+            alignment.wrap_text = True
+            alignment.vertical = "top"
+            cell.alignment = alignment
     with _new_export_path(out_path) as target:
         wb.save(target)
     return target
@@ -296,7 +401,7 @@ def export_xlsx(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path
 def export_docx(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from docx.shared import Pt
+    from docx.shared import Mm, Pt
 
     bundle = _export_bundle(report_id, bundle)
     report = bundle["report"]
@@ -306,6 +411,11 @@ def export_docx(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path
     out_path = out_dir / f"Отчет_728_{safe_filename(str(house.get('address','дом')), 'дом', 55)}_{report.get('year')}_отчет-{report_id}.docx"
 
     doc = Document()
+    page = doc.sections[0]
+    page.page_width = Mm(210)
+    page.page_height = Mm(297)
+    page.left_margin = page.right_margin = Mm(12)
+    page.top_margin = page.bottom_margin = Mm(12)
     style = doc.styles["Normal"]
     style.font.name = "Arial"
     style.font.size = Pt(10)
@@ -329,33 +439,29 @@ def export_docx(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path
     p(f"ОГРН/ИНН: {company.get('ogrn_inn','')}")
     p(f"Лицо, уполномоченное давать разъяснения: {company.get('report_person','')}")
     p(str(company.get("report_contact", "")))
-    p(f"Общая площадь жилых и нежилых помещений: {money(house.get('total_area',0))} м²")
+    p(_area_line(house))
     p(f"Дата размещения отчета: {format_date(report.get('publish_date')) or '________________'}")
 
     p(CONTENT_HEADING, True)
-    _word_table(doc, [NUMBER_LABEL, "Наименование работы (услуги)", "Ед. изм.", "Цена единицы, руб.", "Кол-во по перечню", "Стоимость по перечню, руб.", "Выполнено, кол-во", "Стоимость выполнено, руб."], _content_rows(bundle))
+    _word_table(doc, CONTENT_HEADERS, _content_rows(bundle))
 
     p(REPAIR_HEADING, True)
     p(f"Остаток (перерасход, сальдо) на 1 января отчетного периода: {balance_text(report.get('repair_start_balance'))}")
-    p(f"Общий объем денежных средств, подлежащий внесению собственниками за текущий ремонт: {money(report.get('repair_accrual'))} руб.")
+    p(_repair_accrual_line(report))
     p(f"Стоимость работ по текущему ремонту, выполненных за отчетный период: {money(report.get('repair_work_cost'))} руб.")
     p(f"Остаток (перерасход, сальдо) на 31 декабря отчетного периода: {balance_text(report.get('repair_end_balance'))}")
-    _word_table(doc, [NUMBER_LABEL, "Наименование работы", "Основание проведения", "Стоимость, руб.", "Объем выполненных работ", "Реквизиты акта или ссылка"], _repair_rows(bundle))
+    _word_table(doc, REPAIR_HEADERS, _repair_rows(bundle))
 
     p(MANAGEMENT_HEADING, True)
     p(f"{money(_management_cost(bundle))} руб.")
 
     p(CLAIMS_HEADING, True)
     claims = bundle["claims"] or {}
-    tbl = doc.add_table(rows=2, cols=4)
-    tbl.style = WORD_TABLE_STYLE
-    for i, h in enumerate([NUMBER_LABEL, "Количество претензий", "Количество исковых заявлений / судебных приказов", "Сумма поступивших средств, руб."]):
-        tbl.rows[0].cells[i].text = h
-    for i, v in enumerate([1, claims.get("pretensions_count", 0), claims.get("lawsuits_count", 0), money(claims.get("recovered_amount", 0))]):
-        tbl.rows[1].cells[i].text = str(v)
+    _word_table(doc, CLAIMS_HEADERS, [[1, claims.get("pretensions_count", 0),
+                claims.get("lawsuits_count", 0), money(claims.get("recovered_amount", 0))]])
 
     p(FINANCIAL_HEADING, True)
-    _word_table(doc, [NUMBER_LABEL, PAYMENT_TYPE_LABEL, "Задолженность на начало периода, руб.", "Размер начисленных средств, руб.", "Размер поступивших средств, руб.", "Задолженность на 1 января следующего периода, руб."], _financial_table_rows(bundle))
+    _word_table(doc, FINANCIAL_HEADERS, _financial_table_rows(bundle))
     append_word(doc, bundle)
     with _new_export_path(out_path) as target:
         doc.save(target)
@@ -368,18 +474,10 @@ def export_pdf(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-    font_name = "Helvetica"
-    for font_path in (Path("C:/Windows/Fonts/arial.ttf"), Path("C:/Windows/Fonts/times.ttf")):
-        if font_path.exists():
-            font_name = "UKFont"
-            pdfmetrics.registerFont(TTFont(font_name, str(font_path)))
-            break
-
     bundle = _export_bundle(report_id, bundle)
+    font_name = _pdf_font()
     report = bundle["report"]
     company = bundle["company"]
     house = bundle["house"]
@@ -399,10 +497,12 @@ def export_pdf(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
     line = _period_line(report)
     if line:
         elems.append(paragraph(line, title))
-    elems += [paragraph(company.get("name", ""), title), paragraph(f"Адрес приема населения: {company.get('reception_address','')}", normal), paragraph(f"ОГРН/ИНН: {company.get('ogrn_inn','')}", normal), paragraph(f"Лицо, уполномоченное давать разъяснения: {company.get('report_person','')}", normal), paragraph(str(company.get("report_contact", "")), normal), paragraph(f"Общая площадь жилых и нежилых помещений: {money(house.get('total_area',0))} м²", normal), paragraph(f"Дата размещения отчета: {format_date(report.get('publish_date')) or '________________'}", normal), Spacer(1, 4)]
+    elems += [paragraph(company.get("name", ""), title), paragraph(f"Адрес приема населения: {company.get('reception_address','')}", normal), paragraph(f"ОГРН/ИНН: {company.get('ogrn_inn','')}", normal), paragraph(f"Лицо, уполномоченное давать разъяснения: {company.get('report_person','')}", normal), paragraph(str(company.get("report_contact", "")), normal), paragraph(_area_line(house), normal), paragraph(f"Дата размещения отчета: {format_date(report.get('publish_date')) or '________________'}", normal), Spacer(1, 4)]
 
     def add_table(data, col_widths=None):
-        table = Table([[paragraph(x) for x in row] for row in data], colWidths=col_widths, repeatRows=1)
+        # The default Platypus frame adds 6 pt padding on both sides.
+        widths = _fit_pdf_columns(col_widths, doc.width - 12) if col_widths else None
+        table = Table([[paragraph(x) for x in row] for row in data], colWidths=widths, repeatRows=1, splitInRow=1)
         table.setStyle(TableStyle([
             ("GRID", (0, 0), (-1, -1), 0.4, colors.black),
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e9eef7")),
@@ -412,27 +512,27 @@ def export_pdf(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
         elems.extend([table, Spacer(1, 5)])
 
     elems.append(paragraph(CONTENT_HEADING, section))
-    data = [["N", "Наименование", "Ед.", "Цена", "Кол-во", COST_LABEL, "Выполнено", COST_LABEL]] + _content_rows(bundle)
+    data = [CONTENT_HEADERS] + _content_rows(bundle)
     add_table(data, [10*mm, 54*mm, 13*mm, 20*mm, 20*mm, 24*mm, 20*mm, 25*mm])
 
     elems.extend([
         paragraph(REPAIR_HEADING, section),
         paragraph(f"Остаток (перерасход, сальдо) на 1 января отчетного периода: {balance_text(report.get('repair_start_balance'))}"),
-        paragraph(f"Общий объем денежных средств, подлежащий внесению собственниками за текущий ремонт: {money(report.get('repair_accrual'))} руб."),
+        paragraph(_repair_accrual_line(report)),
         paragraph(f"Стоимость работ по текущему ремонту, выполненных за отчетный период: {money(report.get('repair_work_cost'))} руб."),
         paragraph(f"Остаток (перерасход, сальдо) на 31 декабря отчетного периода: {balance_text(report.get('repair_end_balance'))}"),
     ])
-    data = [["N", "Наименование", "Основание", COST_LABEL, "Объем", "Акт/ссылка"]] + _repair_rows(bundle)
+    data = [REPAIR_HEADERS] + _repair_rows(bundle)
     add_table(data, [10*mm, 48*mm, 34*mm, 24*mm, 28*mm, 42*mm])
 
     elems.extend([paragraph(MANAGEMENT_HEADING, section), paragraph(f"{money(_management_cost(bundle))} руб.")])
 
     elems.append(paragraph(CLAIMS_HEADING, section))
     claims = bundle["claims"] or {}
-    add_table([["N", "Претензий", "Исков / судебных приказов", "Поступило, руб."], [1, claims.get("pretensions_count", 0), claims.get("lawsuits_count", 0), money(claims.get("recovered_amount", 0))]], [12*mm, 50*mm, 74*mm, 50*mm])
+    add_table([CLAIMS_HEADERS, [1, claims.get("pretensions_count", 0), claims.get("lawsuits_count", 0), money(claims.get("recovered_amount", 0))]], [12*mm, 50*mm, 74*mm, 50*mm])
 
     elems.append(paragraph(FINANCIAL_HEADING, section))
-    data = [["N", PAYMENT_TYPE_LABEL, "Задолженность на начало", "Начислено", "Поступило", "Задолженность на 1 января следующего периода"]] + _financial_table_rows(bundle)
+    data = [FINANCIAL_HEADERS] + _financial_table_rows(bundle)
     add_table(data, [10*mm, 62*mm, 30*mm, 28*mm, 28*mm, 28*mm])
     append_pdf(elems, bundle, paragraph)
     with _new_export_path(out_path) as target:
