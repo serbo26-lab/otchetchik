@@ -269,7 +269,7 @@ class BackupsTab(BaseTab):
         )
 
     def refresh(self):
-        self.update_assistant_status()
+        self._show_sync_status("")
         selected = self._selected_path()
         folder = data_dir() / "backups"
         backups = []
@@ -308,7 +308,12 @@ class BackupsTab(BaseTab):
         except Exception as exc:
             QMessageBox.warning(self, "Резервная копия не создана", str(exc))
             return
-        self.refresh()
+        try:
+            self.refresh()
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Копия создана",
+                                f"{path}\nНе удалось обновить список: {exc}")
+            return
         for index in range(self.archive_list.count()):
             if self.archive_list.item(index).data(Qt.UserRole) == str(path):
                 self.archive_list.setCurrentRow(index)
@@ -378,6 +383,8 @@ class BackupsTab(BaseTab):
             self._confirm_restore(path)
 
     def choose_external(self):
+        if not self.external_button.isEnabled():
+            return
         filename, _selected_filter = QFileDialog.getOpenFileName(
             self, "Выберите резервную копию Отчётности УК",
             str(data_dir() / "backups"), "База SQLite (*.db);;Все файлы (*)"
@@ -389,6 +396,15 @@ class BackupsTab(BaseTab):
         if self._restore_error:
             self._quarantine_invalid_request()
             return
+        try:
+            expected = pending_restore()
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Не удалось отменить", str(exc))
+            self.update_controls()
+            return
+        if expected is None:
+            self.update_controls()
+            return
         if QMessageBox.question(
             self, "Отменить восстановление?",
             "Отменить подготовленное восстановление? "
@@ -397,6 +413,8 @@ class BackupsTab(BaseTab):
         ) != QMessageBox.Yes:
             return
         try:
+            if pending_restore() != expected:
+                raise ValueError("Заявка изменилась. Обновите список и повторите действие.")
             cancel_restore()
         except Exception as exc:
             QMessageBox.warning(self, "Не удалось отменить", str(exc))

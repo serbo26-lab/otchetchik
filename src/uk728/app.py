@@ -347,7 +347,7 @@ class MainWindow(QMainWindow):
             self._refresh_editor_save_status(current)
         except (AttributeError, RuntimeError):
             self.page_header.set_context("Рабочий контекст")
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, OSError, ValueError) as exc:
             self.page_header.set_context("Рабочий контекст недоступен")
             self.statusBar().showMessage(f"Не удалось обновить контекст: {exc}", 8000)
 
@@ -390,7 +390,7 @@ class MainWindow(QMainWindow):
             tab = self.tabs.currentWidget()
             if isinstance(tab, ReportsTab):
                 tab.flush_autosave()
-            elif self._can_autosave_tab(tab) and tab.save() is False:
+            elif self._can_autosave_tab(tab) and tab.save(refresh_after=False) is False:
                 raise ValueError("Не все обязательные поля заполнены.")
             path = make_backup("auto")
             if path is not None:
@@ -480,7 +480,10 @@ def _run_locked(app):
         QMessageBox.critical(None, "Не удалось открыть программу", str(exc))
         return 1
     if assistant_warning:
-        window.backups_tab.update_assistant_status(assistant_warning)
+        try:
+            window.backups_tab.update_assistant_status(assistant_warning)
+        except (ValueError, OSError, sqlite3.Error):
+            window.backups_tab._show_sync_status(assistant_warning)
         window.statusBar().showMessage(assistant_warning, 15000)
     if protected is not None:
         QTimer.singleShot(

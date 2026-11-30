@@ -5,6 +5,7 @@ original behavior. The public names remain available through app.py.
 """
 from __future__ import annotations
 
+import sqlite3
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -312,6 +313,14 @@ class CopyPasteTable(QTableWidget):
         rows, columns = self._visible_copy_rectangle(ranges)
         if not rows or not columns:
             return
+        if len(rows) * len(columns) > 1 and any(
+            any(char in self.item(row, col).text() for char in ("\t", "\n", "\r"))
+            for row in rows for col in columns if self.item(row, col) is not None
+        ):
+            QMessageBox.warning(self, "Копирование таблицы",
+                                "Выбранные ячейки содержат табуляцию или переносы строк. "
+                                "Скопируйте их по отдельности. Буфер обмена не изменен.")
+            return
         lines = [self._copy_row(row, columns) for row in rows]
         QGuiApplication.clipboard().setText("\n".join(lines))
 
@@ -381,7 +390,11 @@ class CopyPasteTable(QTableWidget):
             self._paste_warning("Недостаточно строк. В этой таблице нельзя добавлять строки вставкой.")
             return False
         for row in range(original, end):
-            if not self._prepare_paste_row(row):
+            try:
+                prepared = self._prepare_paste_row(row)
+            except (ValueError, OSError, RuntimeError, sqlite3.Error):
+                prepared = False
+            if not prepared:
                 while self.rowCount() > original:
                     self.removeRow(self.rowCount() - 1)
                 self._paste_warning("Не удалось подготовить все необходимые строки.")

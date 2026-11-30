@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -53,7 +54,7 @@ class TemplatesTab(BaseTab):
         form = QFormLayout()
         self.name = QLineEdit()
         self.category = ClickComboBox(); self.category.setEditable(True); self.category.addItems(COMMON_SECTIONS)
-        self.category.currentTextChanged.connect(self.reload_work_combo)
+        self.category.currentTextChanged.connect(self._on_template_section_changed)
         self.notes = QTextEdit(); self.notes.setFixedHeight(55)
         form.addRow(selectable_label("Название шаблона"), self.name)
         form.addRow(selectable_label("Раздел"), self.category)
@@ -116,19 +117,28 @@ class TemplatesTab(BaseTab):
         if not has_record:
             self.name.clear(); self.notes.clear(); self.table.setRowCount(0)
 
+    def _on_template_section_changed(self, *_args):
+        try:
+            self.reload_work_combo()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            self.add_item_button.setEnabled(False)
+            self.msg(f"Не удалось загрузить работы: {exc}")
+
     def reload_work_combo(self):
         old_data = self.work_combo.currentData()
         old_text = self.work_combo.currentText()
-        self.work_combo.blockSignals(True)
-        self.work_combo.clear()
         section = normalize_section(self.category.currentText(), "")
         rows_ = db.named_rows("SELECT * FROM work_items WHERE is_active=1 ORDER BY group_name, subgroup_name, category, name")
-        for r in rows_:
-            if section and normalize_section(row_get(r, "category", ""), "") != section:
-                continue
-            self.work_combo.addItem(work_display(r), r["id"])
-        restore_combo_selection(self.work_combo, old_data, old_text)
-        self.work_combo.blockSignals(False)
+        records = [(work_display(r), r["id"]) for r in rows_
+                   if not section or normalize_section(row_get(r, "category", ""), "") == section]
+        blocked = self.work_combo.blockSignals(True)
+        try:
+            self.work_combo.clear()
+            for label, ident in records:
+                self.work_combo.addItem(label, ident)
+            restore_combo_selection(self.work_combo, old_data, old_text)
+        finally:
+            self.work_combo.blockSignals(blocked)
         self._update_add_item_action()
 
     def _update_add_item_action(self, *_args):
@@ -164,7 +174,7 @@ class TemplatesTab(BaseTab):
         self._loaded_template_snapshot = None
         snapshot = None
         if next_id is not None:
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute("BEGIN")
                 snapshot = read_template_snapshot(conn, next_id)
         self._loaded_template_snapshot = snapshot
@@ -216,12 +226,12 @@ class TemplatesTab(BaseTab):
         ) != QMessageBox.Yes:
             return
         try:
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute("BEGIN")
                 self._require_template_snapshot(conn, template_id, expected)
             if make_backup("before_delete_template") is None:
                 raise RuntimeError("Не удалось создать резервную копию.")
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
                 self._require_template_snapshot(conn, template_id, expected)
                 conn.execute("DELETE FROM templates WHERE id=?", (template_id,))
@@ -301,8 +311,11 @@ class TemplatesTab(BaseTab):
         if section not in COMMON_SECTIONS:
             QMessageBox.warning(self, "Раздел шаблона", "Выберите официальный раздел формы.")
             return False
-        if not self._validate_template_rows(section):
-            return False
+        try:
+            if not self._validate_template_rows(section):
+                return False
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            return self._handle_save_error("Шаблон не сохранён", exc)
         rows = [
             {
                 "id": self.table.value(r, 0),
@@ -315,7 +328,7 @@ class TemplatesTab(BaseTab):
             for r in range(self.table.rowCount())
         ]
         try:
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
                 self._require_template_snapshot(conn, self.current_id, self._loaded_template_snapshot)
                 inserted = save_template(

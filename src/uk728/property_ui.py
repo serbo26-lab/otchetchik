@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
+from decimal import Decimal
+from math import isfinite
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -528,12 +530,13 @@ class HousesTab(BaseTab):
             )
             return
         if complete:
-            from decimal import Decimal
             amounts = [
                 Decimal(v.replace("\xa0", "").replace(" ", "").replace(",", "."))
                 for v in values
             ]
-            self.area.setText(format(sum(amounts), "f"))
+            # Normalizing zero avoids formatting a huge negative exponent.
+            total = sum(amount if amount else Decimal(0) for amount in amounts)
+            self.area.setText(format(total, "f") if isfinite(float(total)) else "Переполнение")
             self.area.setEnabled(False)
             self.area.setToolTip(
                 "Автоматически вычисляется как сумма площадей жилых "
@@ -859,6 +862,12 @@ class HousesTab(BaseTab):
                     edit.selectAll()
                 return None
             dates[key] = iso_date(raw)
+        if (dates["management_start"] and dates["management_end"]
+                and dates["management_end"] < dates["management_start"]):
+            QMessageBox.warning(self, "Проверьте срок",
+                                "Дата прекращения управления раньше даты начала управления.")
+            self.end.setFocus()
+            return None
         if (dates["agreement_valid_from"] and dates["agreement_valid_to"]
                 and dates["agreement_valid_to"] < dates["agreement_valid_from"]):
             QMessageBox.warning(
@@ -895,6 +904,9 @@ class HousesTab(BaseTab):
             total = residential + non_residential
         else:
             total = to_float(self.area.text())
+        if not isfinite(total):
+            QMessageBox.warning(self, "Проверьте площади", "Сумма площадей превышает допустимый числовой диапазон.")
+            return False
 
         try:
             with closing(connect()) as conn, conn:
