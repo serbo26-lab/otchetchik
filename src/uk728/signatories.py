@@ -413,11 +413,26 @@ class SignatoryListDialog(QDialog):
         person = self._selected()
         return not person or person["assistant_source_id"] is not None
 
+    def _image_target(self, kind):
+        person = self._selected()
+        return self.company_id if kind == "stamp" else person["id"] if person else None
+
+    def _expected_image(self, kind, target):
+        if kind == "stamp":
+            return signing_store.read_options(target)
+        return signing_store.read_signature(target)
+
+    def _require_image_target(self, kind, target):
+        if target is None or target != self._image_target(kind) or self._image_readonly(kind):
+            raise ValueError("Выбор подписанта изменился. Повторите операцию.")
+
     def _edit_image(self, kind):
-        saved = self._image_record(kind)
-        readonly = self._image_readonly(kind)
-        content, name = saved.get("content"), saved.get("name")
+        target = self._image_target(kind)
         try:
+            saved = self._image_record(kind)
+            readonly = self._image_readonly(kind)
+            expected = self._expected_image(kind, target) if target is not None else None
+            content, name = saved.get("content"), saved.get("name")
             if not content:
                 if readonly:
                     return
@@ -431,12 +446,13 @@ class SignatoryListDialog(QDialog):
                 dialog.save_button.hide()
                 dialog.setWindowTitle(dialog.windowTitle() + " — просмотр, без сохранения")
             if dialog.exec() == QDialog.DialogCode.Accepted and not readonly:
+                self._require_image_target(kind, target)
                 if kind == "stamp":
-                    signing_store.save_options(self.company_id, stamp=dialog.content,
-                        stamp_name=dialog.name, stamp_settings=dialog.settings)
+                    signing_store.save_options(target, stamp=dialog.content,
+                        stamp_name=dialog.name, stamp_settings=dialog.settings, expected=expected)
                 else:
-                    signing_store.save_signature(self._selected()["id"], dialog.content,
-                                                 dialog.name, dialog.settings)
+                    signing_store.save_signature(target, dialog.content,
+                                                 dialog.name, dialog.settings, expected=expected)
                 self._update_image_actions()
         except (ValueError, OSError, sqlite3.DatabaseError) as exc:
             QMessageBox.warning(self, "Не удалось обработать изображение", str(exc))
@@ -444,15 +460,22 @@ class SignatoryListDialog(QDialog):
     def _remove_image(self, kind):
         if self._image_readonly(kind):
             return
+        target = self._image_target(kind)
+        try:
+            expected = self._expected_image(kind, target)
+        except (ValueError, sqlite3.DatabaseError) as exc:
+            QMessageBox.warning(self, "Не удалось удалить", str(exc))
+            return
         if QMessageBox.question(self, "Удаление изображения",
                                 "Удалить изображение для новых отчетов?",
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         try:
+            self._require_image_target(kind, target)
             if kind == "stamp":
-                signing_store.save_options(self.company_id, stamp=None)
+                signing_store.save_options(target, stamp=None, expected=expected)
             else:
-                signing_store.save_signature(self._selected()["id"], None)
+                signing_store.save_signature(target, None, expected=expected)
             self._update_image_actions()
         except (ValueError, sqlite3.DatabaseError) as exc:
             QMessageBox.warning(self, "Не удалось удалить", str(exc))
