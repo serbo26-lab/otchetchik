@@ -19,7 +19,7 @@ from src.uk728.backups_ui import BackupsTab
 from src.uk728.mass_apply_ui import MassPreviewTable
 from src.uk728.reports_ui import AddFromReferenceDialog, ReportSigningDialog
 from src.uk728.signatories import SignatoryListDialog
-from src.uk728.ui_editors import CopyPasteTable, EditableComboDelegate
+from src.uk728.ui_editors import ClickComboBox, CopyPasteTable, EditableComboDelegate
 from test_v1614_assistant_source import source_fixture
 
 
@@ -184,6 +184,25 @@ class RemainingUIAuditTests(unittest.TestCase):
         self.assertIn("synthetic lock", window.statusBar().currentMessage())
         window.refresh_context()
         self.assertNotIn("недоступен", window.page_header.context.text())
+
+
+    def test_combobox_mouse_click_opens_list_and_preserves_choice(self):
+        combo = ClickComboBox()
+        self.addCleanup(combo.close)
+        combo.addItems(["Учебный вариант А", "Учебный вариант Б"])
+        combo.resize(260, 35)
+        combo.show()
+        self.app.processEvents()
+        QTest.mouseClick(combo, Qt.LeftButton, pos=QPoint(20, 15))
+        self.app.processEvents()
+        self.assertTrue(combo.view().isVisible())
+        combo.hidePopup()
+        self.assertEqual(combo.currentIndex(), 0)
+        combo.setCurrentIndex(1)
+        QTest.mouseClick(combo, Qt.RightButton, pos=QPoint(20, 15))
+        self.app.processEvents()
+        self.assertFalse(combo.view().isVisible())
+        self.assertEqual(combo.currentIndex(), 1)
 
 
 if __name__ == "__main__":
