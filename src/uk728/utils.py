@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from math import isfinite
+from typing import Any, Iterable
 
 
 def to_float(value: Any, default: float = 0.0) -> float:
@@ -17,6 +18,16 @@ def to_float(value: Any, default: float = 0.0) -> float:
         return float(Decimal(text))
     except (InvalidOperation, ValueError):
         return default
+
+
+def finite_total(values: Iterable[Any]) -> float:
+    """Keep the established float accumulation order, but never return infinity."""
+    total = 0.0
+    for value in values:
+        total += to_float(value)
+    if not isfinite(total):
+        raise ValueError("Итоговая сумма превышает допустимый числовой диапазон.")
+    return total
 
 
 def money(value: Any) -> str:
