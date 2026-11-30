@@ -258,16 +258,11 @@ class CompaniesTab(BaseTab):
         _open_signatory_list(self, company_id=self.current_id)
 
     def add_company(self):
-        if self.current_id and self.save() is False:
+        if self.current_id and self.save(refresh_after=False) is False:
             return
-        cid = db.execute("INSERT INTO companies(name) VALUES(?)", ("Новая управляющая организация",))
-        self.current_id = cid
-        self.refresh()
-        for i in range(self.list.count()):
-            if self.list.item(i).data(Qt.UserRole) == cid:
-                self.list.setCurrentRow(i); break
-        self.name.setFocus()
-        self.name.selectAll()
+        self._create_and_select(
+            lambda: db.execute("INSERT INTO companies(name) VALUES(?)",
+                               ("Новая управляющая организация",)), self.name)
 
     def delete_company(self):
         record_id = self.current_id
@@ -321,7 +316,7 @@ class CompaniesTab(BaseTab):
             self._loaded_record = None
             self.update_form_state()
             self._remember_form_state()
-            self.refresh()
+            self._refresh_committed_form()
 
     def save(self, *_args, refresh_after: bool = True):
         if not self.current_id:
@@ -355,7 +350,7 @@ class CompaniesTab(BaseTab):
         self._remember_form_state()
         self.msg("Организация сохранена")
         if refresh_after:
-            self.refresh()
+            self._refresh_committed_form()
 
 
 class HousesTab(BaseTab):
@@ -735,20 +730,15 @@ class HousesTab(BaseTab):
         self._remember_form_state()
 
     def add_house(self):
-        if self.current_id and self.save() is False:
+        if self.current_id and self.save(refresh_after=False) is False:
             return
         cid = self.company_filter.currentData()
         if not cid:
             self.msg("Выберите управляющую организацию, затем нажмите «Добавить дом».")
             return
-        hid = db.execute("INSERT INTO houses(company_id, address) VALUES(?,?)", (cid, "Новый дом"))
-        self.current_id = hid
-        self.refresh()
-        for i in range(self.list.count()):
-            if self.list.item(i).data(Qt.UserRole) == hid:
-                self.list.setCurrentRow(i); break
-        self.address.setFocus()
-        self.address.selectAll()
+        self._create_and_select(
+            lambda: db.execute("INSERT INTO houses(company_id, address) VALUES(?,?)",
+                               (cid, "Новый дом")), self.address)
 
     def delete_house(self):
         record_id = self.current_id
@@ -797,7 +787,7 @@ class HousesTab(BaseTab):
             self._loaded_record = None
             self.update_form_state()
             self._remember_form_state()
-            self.refresh()
+            self._refresh_committed_form()
 
     def _source_house_note(self, record):
         note = (
@@ -971,4 +961,4 @@ class HousesTab(BaseTab):
         self._remember_form_state()
         self.msg("Дом сохранен")
         if refresh_after:
-            self.refresh()
+            self._refresh_committed_form()

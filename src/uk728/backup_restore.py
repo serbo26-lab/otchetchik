@@ -18,7 +18,7 @@ from pathlib import Path
 from .db import SCHEMA_VERSION, read_schema_version
 from .paths import (
     data_dir, db_path, make_backup, logical_connection_digest, finalize_standalone_copy,
-    same_database_file, cleanup_private_snapshot,
+    same_database_file, cleanup_private_snapshot, copy_sqlite_snapshot,
 )
 
 
@@ -239,7 +239,7 @@ def stage_restore(selected: Path, *, expected_digest: str | None = None) -> dict
     try:
         with (closing(_read_only(source)) as original,
               closing(sqlite3.connect(str(temporary), timeout=30)) as destination):
-            original.backup(destination)
+            copy_sqlite_snapshot(original, destination)
             finalize_standalone_copy(destination)
         os.replace(temporary, target)
         copied = verify_backup(target, include_digest=True)
@@ -301,7 +301,7 @@ def _verify_pending_snapshot(snapshot, record):
 def _copy_database(source, destination):
     with (closing(_read_only(source)) as original,
           closing(sqlite3.connect(str(destination), timeout=30)) as target):
-        original.backup(target)
+        copy_sqlite_snapshot(original, target)
 
 
 def _verify_restored_data(path, expected):

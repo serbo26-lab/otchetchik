@@ -329,26 +329,36 @@ class AcceptanceStageTests(unittest.TestCase):
         self.assertEqual(len(header_rows), 4)
         for table, start in zip(document.tables, header_rows):
             columns = len(table.columns)
+            # Word repeats merged-cell text when addressing the covered cells;
+            # Excel exposes empty covered cells. Compare the numbered header
+            # and all business rows without renderer-specific span aliases.
+            number_row = 2 if columns == 8 else 1
             expected = [
                 ["" if value is None else str(value) for value in row[:columns]]
-                for row in xlsx_rows[start:start + len(table.rows)]
+                for row in xlsx_rows[start + number_row:start + len(table.rows)]
             ]
-            actual = [[cell.text for cell in row.cells] for row in table.rows]
+            actual = [[cell.text for cell in row.cells] for row in table.rows[number_row:]]
+            if expected[-1][0] == "ИТОГО":
+                # Word exposes the text of a merged cell at all covered positions.
+                span = 4 if columns == 8 else (3 if start == header_rows[1] else 2)
+                self.assertEqual(actual[-1][:span], ["ИТОГО"] * span)
+                actual[-1][1:span] = [""] * (span - 1)
             self.assertEqual(actual, expected)
 
-    def test_shared_table_rows_preserve_empty_sections_and_financial_filter(self):
+    def test_shared_table_rows_preserve_empty_sections_and_official_payers(self):
         bundle = {"content": [], "repair": [], "financials": [
             {"payer_type": "Наниматели", "debt_start": 0, "accrued": 0,
              "paid": 0, "debt_end": 0, "notes": ""},
         ]}
-        self.assertEqual(_content_rows(bundle), [["ИТОГО", "", "", "", "", "0", "", "0"]])
-        self.assertEqual(_repair_rows(bundle), [["ИТОГО", "", "", "0", "", ""]])
+        self.assertEqual(_content_rows(bundle), [["ИТОГО", "", "", "", "-", "0", "-", "0"]])
+        self.assertEqual(_repair_rows(bundle), [["ИТОГО", "", "", "0", "-", "-"]])
         self.assertEqual(_financial_table_rows(bundle), [
-            [1, "Платежи собственников помещений в многоквартирном доме", "0", "0", "0", "0"],
+            [1, "Платежи собственников помещений в многоквартирном доме", "", "", "", ""],
+            [2, "Платежи нанимателей помещений в многоквартирном доме", "0", "0", "0", "0"],
             ["ИТОГО", "", "0", "0", "0", "0"],
         ])
         bundle["financials"][0]["notes"] = "Synthetic note"
-        self.assertEqual(_financial_table_rows(bundle)[0][1],
+        self.assertEqual(_financial_table_rows(bundle)[1][1],
                          "Платежи нанимателей помещений в многоквартирном доме")
         bundle["financials"][0]["payer_type"] = "Synthetic unknown payer"
         with self.assertRaisesRegex(ValueError, "неизвестный вид плательщика"):

@@ -75,6 +75,7 @@ class TemplatesTab(BaseTab):
                                        primary=self.add_item_button))
         right_l.addWidget(source)
         self.table = CopyPasteTable(0, 6)
+        self.form_widgets.append(self.table)
         self.table.setHorizontalHeaderLabels(["ID", WORK_ID_LABEL, "Наименование", UNIT_LABEL, "Цена", "Кол-во по перечню"])
         self.table.setColumnHidden(0, True); self.table.setColumnHidden(1, True)
         fit_table_columns(self.table, flex=(2,),
@@ -108,7 +109,7 @@ class TemplatesTab(BaseTab):
 
     def update_form_state(self):
         has_record = self.current_id is not None
-        set_widgets_enabled(self.form_widgets + [self.work_combo, self.table,
+        set_widgets_enabled(self.form_widgets + [self.work_combo,
                             self.add_item_button, self.save_button], has_record)
         self.delete_button.setEnabled(has_record)
         if hasattr(self, "editor_stack"):
@@ -196,15 +197,11 @@ class TemplatesTab(BaseTab):
         self._remember_form_state()
 
     def add_template(self):
-        if self.current_id and self.save() is False:
+        if self.current_id and self.save(refresh_after=False) is False:
             return
-        tid = db.execute("INSERT INTO templates(name, category) VALUES(?,?)", ("Новый шаблон", SECTION_CONTENT))
-        self.current_id = tid; self.refresh()
-        for i in range(self.list.count()):
-            if self.list.item(i).data(Qt.UserRole) == tid:
-                self.list.setCurrentRow(i); break
-        self.name.setFocus()
-        self.name.selectAll()
+        self._create_and_select(
+            lambda: db.execute("INSERT INTO templates(name, category) VALUES(?,?)",
+                               ("Новый шаблон", SECTION_CONTENT)), self.name)
 
     def _require_template_snapshot(self, conn, template_id, expected):
         if (self.current_id != template_id or expected is None
@@ -245,7 +242,7 @@ class TemplatesTab(BaseTab):
         self._loaded_template_snapshot = None
         self.update_form_state()
         self._remember_form_state()
-        self.refresh()
+        self._refresh_committed_form()
 
     def add_work_to_template(self):
         if not self.current_id:
@@ -355,4 +352,4 @@ class TemplatesTab(BaseTab):
         self._remember_form_state()
         self.msg("Шаблон сохранен")
         if refresh_after:
-            self.refresh()
+            self._refresh_committed_form()

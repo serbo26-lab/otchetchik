@@ -44,11 +44,12 @@ class ReviewRefactoringTests(unittest.TestCase):
             "Начисления: строка 1 имеет неизвестный вид плательщика.",
         ])
         warnings = result["warnings"]
-        self.assertEqual(len(warnings), 8)
+        self.assertEqual(len(warnings), 9)
         self.assertIn("общая площадь", warnings[0])
         self.assertIn("Предыдущий отчет", warnings[5])
-        self.assertIn("нулевым выполнением", warnings[6])
-        self.assertIn("внутренних строк", warnings[7])
+        self.assertIn("начислений и поступлений", warnings[6])
+        self.assertIn("нулевым выполнением", warnings[7])
+        self.assertIn("внутренних строк", warnings[8])
 
     def test_valid_report_and_explicit_zero_management_without_internal_rows(self):
         bundle = {
@@ -71,6 +72,7 @@ class ReviewRefactoringTests(unittest.TestCase):
         result = inspect_report(bundle)
         self.assertEqual(result["errors"], [])
         self.assertEqual(result["warnings"], [
+            "Не заполнены все строки начислений и поступлений (собственники и наниматели).",
             "В разделе 3 «Управление» итоговая сумма равна нулю.",
         ])
         self.assertEqual(result["counts"]["management"], 0)

@@ -6,6 +6,7 @@ import os
 import re
 import sqlite3
 import sys
+from time import monotonic
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -151,6 +152,29 @@ def cleanup_private_snapshot(path: Path) -> None:
         logging.getLogger(__name__).warning("Не удалось удалить временную копию %s: %s", path.name, exc)
 
 
+def copy_sqlite_snapshot(source, destination, *, stall_timeout=30.0):
+    """Bound SQLite online backup retries if the source/destination is locked.
+
+    Connection busy_timeout does not bound Connection.backup's own retry
+    loop. Restart the deadline whenever the number of remaining pages falls.
+    """
+    deadline = monotonic() + stall_timeout
+    previous_remaining = None
+
+    def progress(status, remaining, _total):
+        nonlocal deadline, previous_remaining
+        now = monotonic()
+        if status == sqlite3.SQLITE_DONE:
+            return
+        if status == sqlite3.SQLITE_OK and (previous_remaining is None or remaining < previous_remaining):
+            deadline = now + stall_timeout
+            previous_remaining = remaining
+        elif now >= deadline:
+            raise TimeoutError("SQLite: копирование не продвигается, база может быть заблокирована.")
+
+    source.backup(destination, pages=256, progress=progress, sleep=0.05)
+
+
 def make_backup(reason: str = "auto", *, reuse_existing: bool = False) -> Path | None:
     if not isinstance(reason, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", reason):
         raise ValueError("Недопустимое имя резервной копии.")
@@ -174,7 +198,7 @@ def make_backup(reason: str = "auto", *, reuse_existing: bool = False) -> Path |
         with (closing(sqlite3.connect(src.resolve().as_uri() + "?mode=ro",
                                        uri=True, timeout=30)) as source,
               closing(sqlite3.connect(str(temporary), timeout=30)) as destination):
-            source.backup(destination)
+            copy_sqlite_snapshot(source, destination)
             finalize_standalone_copy(destination)
             if destination.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise RuntimeError("Резервная копия SQLite не прошла проверку целостности.")

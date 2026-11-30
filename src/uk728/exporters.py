@@ -43,13 +43,16 @@ OWNER_PAYMENTS_LABEL = "Платежи собственников помещен
 TENANT_PAYMENTS_LABEL = "Платежи нанимателей помещений в многоквартирном доме"
 PAYMENT_TYPE_LABEL = "Вид платежа"
 WORD_TABLE_STYLE = "Table Grid"
-CONTENT_HEADERS = [NUMBER_LABEL, "Наименование работы (услуги)", "Ед. изм.",
-                   "Цена единицы, руб.", "Количество по перечню",
-                   "Стоимость по перечню, руб. (графы 4 × 5)",
-                   "Выполнено, количество", "Стоимость выполнено, руб. (графы 4 × 7)"]
-REPAIR_HEADERS = [NUMBER_LABEL, "Наименование работы", "Основание проведения",
-                  "Стоимость работы, руб.", "Объем выполненных работ с единицами измерения",
-                  "Реквизиты акта выполненных работ или адрес сайта, где размещен акт (при наличии подписанного акта)"]
+CONTENT_HEADERS = [NUMBER_LABEL, "Наименование работы (услуги)", "Единица измерения работы (услуги)",
+                   "Цена (стоимость) единицы работы (услуги), руб.",
+                   "Количество единиц работы (оказанной услуги)",
+                   "Стоимость работы (оказанной услуги), руб. (произведение граф 4 и 5)",
+                   "Количество единиц работы (оказанной услуги)",
+                   "Стоимость работы (оказанной услуги), руб. (произведение граф 4 и 7)"]
+REPAIR_HEADERS = [NUMBER_LABEL, "Наименование работы", "Основание проведения работы",
+                  "Стоимость работы по текущему ремонту общего имущества, руб.",
+                  "Объем выполненных работ с единицами измерения",
+                  "Реквизиты акта выполненных работ или адрес сайта в информационно-телекоммуникационной сети «Интернет», где размещен такой акт, при наличии подписанного акта"]
 CLAIMS_HEADERS = [NUMBER_LABEL, "Количество направленных претензий потребителям-должникам",
                   "Количество направленных исковых заявлений, заявлений на выдачу судебного приказа",
                   "Общая сумма поступивших денежных средств по исковым заявлениям и судебным приказам, "
@@ -152,7 +155,9 @@ def _management_cost(bundle: dict[str, Any]) -> float:
 
 
 def _financial_rows(bundle: dict[str, Any]) -> list[dict[str, Any]]:
-    rows = []
+    # Appendix 2 has two numbered payer rows even when a payer has zeroes.
+    # A missing legacy record is unknown, not evidence of a zero balance.
+    by_payer = {}
     for fin in bundle["financials"]:
         payer = fin.get("payer_type") or ""
         if payer not in (OWNER_PAYER_TYPE, "Наниматели"):
@@ -160,13 +165,11 @@ def _financial_rows(bundle: dict[str, Any]) -> list[dict[str, Any]]:
                 "Невозможно сформировать форму 728/пр: "
                 f"неизвестный вид плательщика «{payer}»."
             )
-        values = [to_float(fin.get(k)) for k in ("debt_start", "accrued", "paid", "debt_end")]
-        if payer == "Наниматели" and all(abs(v) < 0.0001 for v in values) and not (fin.get("notes") or "").strip():
-            continue
-        rows.append(fin)
-    if not rows:
-        rows.append({"payer_type": OWNER_PAYER_TYPE, "debt_start": 0, "accrued": 0, "paid": 0, "debt_end": 0})
-    return rows
+        if payer in by_payer:
+            raise ValueError("В отчете повторяется вид плательщика.")
+        by_payer[payer] = fin
+    return [by_payer.get(payer, {"payer_type": payer})
+            for payer in (OWNER_PAYER_TYPE, "Наниматели")]
 
 
 def _content_rows(bundle: dict[str, Any]) -> list[list[Any]]:
@@ -177,7 +180,7 @@ def _content_rows(bundle: dict[str, Any]) -> list[list[Any]]:
         plan_cost = to_float(item.get("plan_cost"))
         actual_cost = to_float(item.get("actual_cost"))
         content_data.append([i, item.get("name", ""), item.get("unit", ""), money(item.get("unit_price")), money(item.get("plan_qty")), money(plan_cost), money(item.get("actual_qty")), money(actual_cost)])
-    content_data.append([TOTAL_LABEL, "", "", "", "", money(total_plan), "", money(total_actual)])
+    content_data.append([TOTAL_LABEL, "", "", "", "-", money(total_plan), "-", money(total_actual)])
     return content_data
 
 
@@ -186,7 +189,7 @@ def _repair_rows(bundle: dict[str, Any]) -> list[list[Any]]:
     total_repair = finite_total(item.get("cost") for item in bundle["repair"])
     for i, item in enumerate(bundle["repair"], 1):
         repair_data.append([i, item.get("name", ""), item.get("basis", ""), money(item.get("cost")), item.get("volume", ""), item.get("act_details", "")])
-    repair_data.append([TOTAL_LABEL, "", "", money(total_repair), "", ""])
+    repair_data.append([TOTAL_LABEL, "", "", money(total_repair), "-", "-"])
     return repair_data
 
 
@@ -197,9 +200,33 @@ def _financial_table_rows(bundle: dict[str, Any]) -> list[list[Any]]:
              for key in ("debt_start", "accrued", "paid", "debt_end")}
     for i, fin in enumerate(fin_rows, 1):
         name = OWNER_PAYMENTS_LABEL if fin.get("payer_type") == OWNER_PAYER_TYPE else TENANT_PAYMENTS_LABEL
-        fin_data.append([i, name, money(fin.get("debt_start")), money(fin.get("accrued")), money(fin.get("paid")), money(fin.get("debt_end"))])
+        amounts = [money(fin[key]) if key in fin else ""
+                   for key in ("debt_start", "accrued", "paid", "debt_end")]
+        fin_data.append([i, name, *amounts])
     fin_data.append([TOTAL_LABEL, "", money(total["debt_start"]), money(total["accrued"]), money(total["paid"]), money(total["debt_end"])])
     return fin_data
+
+
+def _header_layout(headers):
+    """Shared header matrix and zero-based merged-cell rectangles (row, col)."""
+    if headers == CONTENT_HEADERS:
+        rows = [list(headers[:4]) + ["По перечню работ (услуг)", "", "Выполнено", ""],
+                [""] * 4 + list(headers[4:]),
+                list(range(1, 9))]
+        spans = [(0, c, 1, c) for c in range(4)] + [(0, 4, 0, 5), (0, 6, 0, 7)]
+        return rows, spans
+    rows = [list(headers)]
+    if headers in (REPAIR_HEADERS, CLAIMS_HEADERS, FINANCIAL_HEADERS):
+        rows.append(list(range(1, len(headers) + 1)))
+    return rows, []
+
+
+def _total_span(headers, data, header_count):
+    for columns, end in ((CONTENT_HEADERS, 3), (REPAIR_HEADERS, 2), (FINANCIAL_HEADERS, 1)):
+        if headers == columns and data and data[-1][0] == TOTAL_LABEL:
+            row = header_count + len(data) - 1
+            return [(row, 0, row, end)]
+    return []
 
 
 def _word_table(doc, headers, rows):
@@ -207,7 +234,8 @@ def _word_table(doc, headers, rows):
     from docx.oxml import OxmlElement
     from docx.shared import Mm
 
-    tbl = doc.add_table(rows=1, cols=len(headers))
+    header_rows, spans = _header_layout(headers)
+    tbl = doc.add_table(rows=len(header_rows), cols=len(headers))
     tbl.style = WORD_TABLE_STYLE
     tbl.autofit = False
     proportions = {
@@ -221,10 +249,13 @@ def _word_table(doc, headers, rows):
     widths = [Mm(available * weight / sum(weights)) for weight in weights]
     for column, width in zip(tbl.columns, widths):
         column.width = width
-    for i, header in enumerate(headers):
-        tbl.rows[0].cells[i].width = widths[i]
-        tbl.rows[0].cells[i].text = header
-    tbl.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+    for row, values in zip(tbl.rows, header_rows):
+        for cell, width, value in zip(row.cells, widths, values):
+            cell.width = width
+            cell.text = str(value)
+        row._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+    for r1, c1, r2, c2 in spans:
+        tbl.cell(r1, c1).merge(tbl.cell(r2, c2))
     for values in rows[:-1]:
         row = tbl.add_row().cells
         for i, value in enumerate(values):
@@ -235,6 +266,8 @@ def _word_table(doc, headers, rows):
         row[i].width = widths[i]
         if value != "":
             row[i].text = str(value)
+    for r1, c1, r2, c2 in _total_span(headers, rows, len(header_rows)):
+        tbl.cell(r1, c1).merge(tbl.cell(r2, c2))
 
 
 def _xlsx_cell(ws, row, column, value):
@@ -262,13 +295,18 @@ def _write_xlsx_table(ws, r, headers, data, widths_count, styles):
     bold, header_fill, border, normal = styles
     widths = [ws.column_dimensions[get_column_letter(c)].width for c in range(1, widths_count + 1)]
     start = r
-    for c, h in enumerate(headers, 1):
-        cell = ws.cell(r, c, h)
-        cell.font = bold
-        cell.fill = header_fill
-        cell.border = border
-        cell.alignment = Alignment(wrap_text=True, horizontal="center", vertical="center")
-    r += 1
+    header_rows, spans = _header_layout(headers)
+    for values in header_rows:
+        for c, value in enumerate(values, 1):
+            cell = ws.cell(r, c, value)
+            cell.font = bold
+            cell.fill = header_fill
+            cell.border = border
+            cell.alignment = Alignment(wrap_text=True, horizontal="center", vertical="center")
+        ws.row_dimensions[r].height = _row_height(values, widths, minimum=18 if values[0] == 1 else 42)
+        r += 1
+    for r1, c1, r2, c2 in spans:
+        ws.merge_cells(start_row=start+r1, start_column=c1+1, end_row=start+r2, end_column=c2+1)
     for row_data in data:
         for c, value in enumerate(row_data, 1):
             cell = _xlsx_cell(ws, r, c, value)
@@ -277,12 +315,13 @@ def _write_xlsx_table(ws, r, headers, data, widths_count, styles):
             cell.alignment = Alignment(wrap_text=True, vertical="top")
         ws.row_dimensions[r].height = _row_height(row_data, widths)
         r += 1
+    for r1, c1, r2, c2 in _total_span(headers, data, len(header_rows)):
+        ws.merge_cells(start_row=start+r1, start_column=c1+1, end_row=start+r2, end_column=c2+1)
     if not data:
         for c in range(1, widths_count + 1):
             cell = ws.cell(r, c, "")
             cell.border = border
         r += 1
-    ws.row_dimensions[start].height = _row_height(headers, widths, minimum=42)
     return r
 
 
@@ -512,21 +551,24 @@ def export_pdf(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
         elems.append(paragraph(line, title))
     elems += [paragraph(company.get("name", ""), title), paragraph(f"Адрес приема населения: {company.get('reception_address','')}", normal), paragraph(f"ОГРН/ИНН: {company.get('ogrn_inn','')}", normal), paragraph(f"Лицо, уполномоченное давать разъяснения: {company.get('report_person','')}", normal), paragraph(str(company.get("report_contact", "")), normal), paragraph(_area_line(house), normal), paragraph(f"Дата размещения отчета: {format_date(report.get('publish_date')) or '________________'}", normal), Spacer(1, 4)]
 
-    def add_table(data, col_widths=None):
+    def add_table(headers, data, col_widths=None):
         # The default Platypus frame adds 6 pt padding on both sides.
         widths = _fit_pdf_columns(col_widths, doc.width - 12) if col_widths else None
-        table = Table([[paragraph(x) for x in row] for row in data], colWidths=widths, repeatRows=1, splitInRow=1)
+        header_rows, spans = _header_layout(headers)
+        spans += _total_span(headers, data, len(header_rows))
+        table = Table([[paragraph(x) for x in row] for row in header_rows + data],
+                      colWidths=widths, repeatRows=len(header_rows), splitInRow=1)
         table.setStyle(TableStyle([
             ("GRID", (0, 0), (-1, -1), 0.4, colors.black),
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e9eef7")),
+            ("BACKGROUND", (0, 0), (-1, len(header_rows)-1), colors.HexColor("#e9eef7")),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("FONTNAME", (0, 0), (-1, -1), font_name),
+            *[("SPAN", (c1, r1), (c2, r2)) for r1, c1, r2, c2 in spans],
         ]))
         elems.extend([table, Spacer(1, 5)])
 
     elems.append(paragraph(CONTENT_HEADING, section))
-    data = [CONTENT_HEADERS] + _content_rows(bundle)
-    add_table(data, [10*mm, 54*mm, 13*mm, 20*mm, 20*mm, 24*mm, 20*mm, 25*mm])
+    add_table(CONTENT_HEADERS, _content_rows(bundle), [10*mm, 54*mm, 13*mm, 20*mm, 20*mm, 24*mm, 20*mm, 25*mm])
 
     elems.extend([
         paragraph(REPAIR_HEADING, section),
@@ -535,17 +577,15 @@ def export_pdf(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
         paragraph(f"Стоимость работ по текущему ремонту, выполненных за отчетный период: {money(report.get('repair_work_cost'))} руб."),
         paragraph(f"Остаток (перерасход, сальдо) на 31 декабря отчетного периода: {balance_text(report.get('repair_end_balance'))}"),
     ])
-    data = [REPAIR_HEADERS] + _repair_rows(bundle)
-    add_table(data, [10*mm, 48*mm, 34*mm, 24*mm, 28*mm, 42*mm])
+    add_table(REPAIR_HEADERS, _repair_rows(bundle), [10*mm, 48*mm, 34*mm, 24*mm, 28*mm, 42*mm])
 
     elems.extend([paragraph(MANAGEMENT_HEADING, section), paragraph(f"{money(_management_cost(bundle))} руб.")])
 
     elems.append(paragraph(CLAIMS_HEADING, section))
-    add_table([CLAIMS_HEADERS, _claims_row(bundle)], [12*mm, 50*mm, 74*mm, 50*mm])
+    add_table(CLAIMS_HEADERS, [_claims_row(bundle)], [12*mm, 50*mm, 74*mm, 50*mm])
 
     elems.append(paragraph(FINANCIAL_HEADING, section))
-    data = [FINANCIAL_HEADERS] + _financial_table_rows(bundle)
-    add_table(data, [10*mm, 62*mm, 30*mm, 28*mm, 28*mm, 28*mm])
+    add_table(FINANCIAL_HEADERS, _financial_table_rows(bundle), [10*mm, 62*mm, 30*mm, 28*mm, 28*mm, 28*mm])
     append_pdf(elems, bundle, paragraph)
     with _new_export_path(out_path) as target:
         doc.filename = str(target)

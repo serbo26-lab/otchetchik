@@ -220,7 +220,7 @@ class FinalAcceptanceTests(unittest.TestCase):
         row = next(row for row in sheet.values if row[1:3] == (3, 20))
         self.assertEqual(row[0], 1)
         document = Document(exporters.export_docx(self.report, bundle=bundle))
-        self.assertEqual([c.text for c in document.tables[2].rows[1].cells][1:3], ["3", "20"])
+        self.assertEqual([c.text for c in document.tables[2].rows[2].cells][1:3], ["3", "20"])
         pdf = PdfReader(str(exporters.export_pdf(self.report, bundle=bundle)))
         text = " ".join(" ".join((p.extract_text() or "").split()) for p in pdf.pages)
         self.assertIn("1 3 20 0", text)
