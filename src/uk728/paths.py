@@ -45,7 +45,7 @@ def safe_filename(value: str, fallback: str = "file", max_len: int = 80) -> str:
 
 
 def export_dir(company_name: str, year: int | str, house_address: str) -> Path:
-    path = data_dir() / "exports" / safe_filename(company_name, "УО", 60) / str(year) / safe_filename(house_address, "Дом", 60)
+    path = data_dir() / "exports" / safe_filename(company_name, "УО", 60) / safe_filename(str(year), "год", 16) / safe_filename(house_address, "Дом", 60)
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -149,9 +149,16 @@ def cleanup_backups(max_files: int = 120) -> None:
     folder = data_dir() / "backups"
     # Only rotate automatic copies. Manual and pre-change safety snapshots
     # must never silently disappear after the 120 newest auto backups.
-    files = sorted(folder.glob("reporting_728_auto_*.db"),
-                   key=lambda p: p.stat().st_mtime, reverse=True)
-    for item in files[max_files:]:
+    files = []
+    for item in folder.glob("reporting_728_auto_*.db"):
+        try:
+            files.append((item.stat().st_mtime, item))
+        except OSError:
+            # Another process or antivirus may remove/lock a directory entry.
+            # An already completed protective backup must not be reported as failed.
+            continue
+    files.sort(key=lambda entry: entry[0], reverse=True)
+    for _, item in files[max_files:]:
         try:
             item.unlink()
         except OSError:
