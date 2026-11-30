@@ -140,8 +140,10 @@ def _validate_organization_ids(organizations):
     org_ids: set[str] = set()
     for org in organizations:
         key = str(org["id"] or "").strip()
-        if not key or key in org_ids or key != str(org["id"]):
-            raise AssistantSourceError("В базе Ассистента обнаружен повторный, пустой или некорректный ID УО.")
+        if not key or key in org_ids:
+            raise AssistantSourceError("В базе Ассистента обнаружен повторный или пустой ID УО.")
+        if key != str(org["id"]):
+            raise AssistantSourceError("В базе Ассистента обнаружен некорректный ID УО.")
         org_ids.add(key)
     return org_ids
 
