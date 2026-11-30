@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import sqlite3
 import traceback
 from pathlib import Path
 
@@ -343,6 +344,9 @@ class MainWindow(QMainWindow):
             self._refresh_editor_save_status(current)
         except (AttributeError, RuntimeError):
             self.page_header.set_context("Рабочий контекст")
+        except sqlite3.Error as exc:
+            self.page_header.set_context("Рабочий контекст недоступен")
+            self.statusBar().showMessage(f"Не удалось обновить контекст: {exc}", 8000)
 
     def switch_theme(self):
         self._theme = "dark" if self._theme == "light" else "light"
@@ -445,8 +449,12 @@ def main():
             assistant_warning = f"База Ассистента не найдена: {source}"
     except Exception as exc:
         assistant_warning = f"Не удалось обновить сведения Ассистента: {exc}"
-    window = MainWindow()
-    window.show()
+    try:
+        window = MainWindow()
+        window.show()
+    except Exception as exc:
+        QMessageBox.critical(None, "Не удалось открыть программу", str(exc))
+        return 1
     if assistant_warning:
         window.backups_tab.update_assistant_status(assistant_warning)
         window.statusBar().showMessage(assistant_warning, 15000)
@@ -458,4 +466,4 @@ def main():
                 + str(protected)
             )
         )
-    sys.exit(app.exec())
+    return app.exec()
