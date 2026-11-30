@@ -259,25 +259,33 @@ class BackupsTab(BaseTab):
         self.update_assistant_status()
         selected = self._selected_path()
         folder = data_dir() / "backups"
-        backups = sorted(
-            folder.glob("reporting_728_*.db"),
-            key=lambda p: p.stat().st_mtime, reverse=True
-        )
-        self.archive_list.blockSignals(True)
-        self.archive_list.clear()
-        for source in backups:
-            stamp = datetime.fromtimestamp(source.stat().st_mtime).strftime("%d.%m.%Y %H:%M")
-            size = source.stat().st_size / (1024 * 1024)
-            item = QListWidgetItem(f"{stamp} · {size:.2f} МБ · {source.name}")
-            item.setToolTip(str(source))
-            item.setData(Qt.UserRole, str(source))
-            self.archive_list.addItem(item)
-            if selected == source:
-                self.archive_list.setCurrentItem(item)
-        self.archive_list.blockSignals(False)
+        backups = []
+        unavailable = 0
+        for source in folder.glob("reporting_728_*.db"):
+            try:
+                backups.append((source, source.stat()))
+            except OSError:
+                unavailable += 1
+        backups.sort(key=lambda entry: entry[1].st_mtime, reverse=True)
+        blocked = self.archive_list.blockSignals(True)
+        try:
+            self.archive_list.clear()
+            for source, metadata in backups:
+                stamp = datetime.fromtimestamp(metadata.st_mtime).strftime("%d.%m.%Y %H:%M")
+                size = metadata.st_size / (1024 * 1024)
+                item = QListWidgetItem(f"{stamp} · {size:.2f} МБ · {source.name}")
+                item.setToolTip(str(source))
+                item.setData(Qt.UserRole, str(source))
+                self.archive_list.addItem(item)
+                if selected == source:
+                    self.archive_list.setCurrentItem(item)
+        finally:
+            self.archive_list.blockSignals(blocked)
         self.archive_list.setVisible(bool(backups))
         self.empty_archive_hint.setVisible(not backups)
         self._selection_changed()
+        if unavailable:
+            self.info.append(f"Недоступных копий: {unavailable}. Обновите список повторно.")
 
     def backup_now(self):
         try:
