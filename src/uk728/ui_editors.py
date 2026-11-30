@@ -170,7 +170,7 @@ class ClickComboBox(QComboBox):
     def mousePressEvent(self, event):
         super().mousePressEvent(event)
         if event.button() == Qt.LeftButton and self.isEnabled() and not self.view().isVisible():
-            QTimer.singleShot(0, self.showPopup)
+            QTimer.singleShot(0, self, self.showPopup)
 
     def wheelEvent(self, event):
         # An opened list handles its own scrolling. A collapsed field must
@@ -181,7 +181,7 @@ class ClickComboBox(QComboBox):
     def eventFilter(self, obj, event):
         if (event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton
                 and obj is self.lineEdit() and self.isEnabled()):
-            QTimer.singleShot(0, self.showPopup)
+            QTimer.singleShot(0, self, self.showPopup)
         return super().eventFilter(obj, event)
 
 
@@ -205,7 +205,7 @@ class EditableComboDelegate(QStyledItemDelegate):
         combo.setEditable(True)
         combo.addItems(list(self.values_func()))
         combo.setInsertPolicy(QComboBox.InsertAtTop)
-        QTimer.singleShot(0, combo.showPopup)
+        QTimer.singleShot(0, combo, combo.showPopup)
         return combo
 
     def setEditorData(self, editor, index):
@@ -260,7 +260,7 @@ class CopyPasteTable(QTableWidget):
                 and idx.isValid() and idx.flags() & Qt.ItemIsEditable
                 and isinstance(self.itemDelegateForColumn(idx.column()), EditableComboDelegate)):
             self.setCurrentCell(idx.row(), idx.column())
-            QTimer.singleShot(0, lambda ix=idx: self.edit(ix))
+            QTimer.singleShot(0, self, lambda ix=idx: self.edit(ix))
 
     def keyPressEvent(self, event):
         if event.matches(QKeySequence.Copy):
