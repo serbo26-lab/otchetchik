@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from math import isfinite
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -434,17 +435,27 @@ def execute(query: str, params: tuple[Any, ...] = ()) -> int:
         return int(cur.lastrowid or 0)
 
 
+def _opening_balance(value):
+    try:
+        amount = float(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Некорректный остаток предыдущего отчета. Проверьте исходные финансовые данные.") from None
+    if not isfinite(amount):
+        raise ValueError("Некорректный остаток предыдущего отчета. Проверьте исходные финансовые данные.")
+    return amount
+
+
 def _previous_balances(conn, previous):
-    repair_start = float(previous["repair_end_balance"]) if previous else 0.0
+    repair_start = _opening_balance(previous["repair_end_balance"]) if previous else 0.0
     owners_debt_start = 0.0
     tenants_debt_start = 0.0
     if previous:
         prev_fin = conn.execute("SELECT * FROM report_financials WHERE report_id=?", (previous["id"],)).fetchall()
         for fin in prev_fin:
             if fin["payer_type"] == "Собственники":
-                owners_debt_start = float(fin["debt_end"] or 0)
+                owners_debt_start = _opening_balance(fin["debt_end"])
             if fin["payer_type"] == "Наниматели":
-                tenants_debt_start = float(fin["debt_end"] or 0)
+                tenants_debt_start = _opening_balance(fin["debt_end"])
     return repair_start, owners_debt_start, tenants_debt_start
 
 
