@@ -16,7 +16,7 @@ from . import db
 from .db import connect
 from .exporters import export_docx, export_pdf, export_xlsx
 from .paths import make_backup
-from .utils import full_year_period, iso_date, money, to_float
+from .utils import finite_total, full_year_period, iso_date, money, to_float
 from .ui_shell import ActionFlowLayout
 from .report_storage import sync_report_rows
 from .report_signing_dialog import ReportSigningDialog
@@ -1243,11 +1243,15 @@ class ReportsTab(BaseTab):
         self.schedule_autosave()
 
     def recalc_management_total(self) -> None:
-        total = 0.0
-        for r in range(self.management_table.rowCount()):
-            total += to_float(self.management_table.value(r, 6))
-        if self.management_table.rowCount() > 0:
-            self.management_cost.setText(money(total))
+        if self.management_table.rowCount() == 0:
+            return
+        try:
+            total = finite_total(self.management_table.value(r, 6)
+                                 for r in range(self.management_table.rowCount()))
+        except ValueError as exc:
+            self.msg(str(exc))
+            return
+        self.management_cost.setText(money(total))
         self.schedule_autosave()
 
     def import_assistant_work_list(self):
