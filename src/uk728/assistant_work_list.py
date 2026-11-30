@@ -118,6 +118,37 @@ def _validate_source_schema(conn):
             raise WorkListImportError("Формат перечней Ассистента несовместим с Отчётчиком.")
 
 
+def _validate_annual_list(lists, year):
+    if not lists:
+        raise WorkListImportError("Для этого дома нет перечня работ за выбранный год.")
+    if len(lists) != 1:
+        raise WorkListImportError(
+            "Для дома найдено несколько перечней за год. "
+            "Автоматический выбор небезопасен."
+        )
+    work_list = dict(lists[0])
+    list_key = str(work_list["id"] or "").strip()
+    if not list_key or list_key != str(work_list["id"]):
+        raise WorkListImportError("У перечня отсутствует корректный идентификатор.")
+    if str(work_list["status"] or "").strip() != "placed":
+        raise WorkListImportError(
+            "Выбранный перечень не имеет статуса «Размещён» в "
+            "ГИС ЖКХ Ассистенте. Черновики и отменённые перечни "
+            "не используются для автоматического заполнения отчёта."
+        )
+    if (
+        work_list["start_year"] != year
+        or work_list["end_year"] != year
+        or work_list["start_month"] != 1
+        or work_list["end_month"] != 12
+    ):
+        raise WorkListImportError(
+            "Перечень Ассистента охватывает неполный год. "
+            "Нельзя автоматически переносить его в годовой отчёт."
+        )
+    return work_list
+
+
 def _source_snapshot(path: Path, house_source_id: str, year: int):
     path = path.expanduser().absolute()
     if not path.is_file():
@@ -137,33 +168,7 @@ def _source_snapshot(path: Path, house_source_id: str, year: int):
                 "FROM work_lists WHERE house_id=? AND base_year=?",
                 (house_source_id, year),
             ).fetchall()
-            if not lists:
-                raise WorkListImportError("Для этого дома нет перечня работ за выбранный год.")
-            if len(lists) != 1:
-                raise WorkListImportError(
-                    "Для дома найдено несколько перечней за год. "
-                    "Автоматический выбор небезопасен."
-                )
-            work_list = dict(lists[0])
-            list_key = str(work_list["id"] or "").strip()
-            if not list_key or list_key != str(work_list["id"]):
-                raise WorkListImportError("У перечня отсутствует корректный идентификатор.")
-            if str(work_list["status"] or "").strip() != "placed":
-                raise WorkListImportError(
-                    "Выбранный перечень не имеет статуса «Размещён» в "
-                    "ГИС ЖКХ Ассистенте. Черновики и отменённые перечни "
-                    "не используются для автоматического заполнения отчёта."
-                )
-            if (
-                work_list["start_year"] != year
-                or work_list["end_year"] != year
-                or work_list["start_month"] != 1
-                or work_list["end_month"] != 12
-            ):
-                raise WorkListImportError(
-                    "Перечень Ассистента охватывает неполный год. "
-                    "Нельзя автоматически переносить его в годовой отчёт."
-                )
+            work_list = _validate_annual_list(lists, year)
             records = [
                 dict(x) for x in conn.execute(
                     "SELECT id,work_code,work_name,unit_name,price,volume,"

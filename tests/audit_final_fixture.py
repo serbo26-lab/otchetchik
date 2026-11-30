@@ -4,7 +4,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt, QCoreApplication, QEvent
@@ -23,7 +22,8 @@ DAY = "2025-12-31"
 CONTENT = SECTION_CONTENT
 
 
-class FinalFixture(unittest.TestCase):
+class FinalFixture:
+    """Mixin: concrete test cases supply unittest.TestCase."""
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication([])

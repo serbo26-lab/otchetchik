@@ -2,6 +2,7 @@
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+import unittest
 from unittest.mock import Mock, patch
 
 from PySide6.QtWidgets import QMessageBox
@@ -17,7 +18,7 @@ from test_v16106_defensive_branches import ink_image
 from audit_final_fixture import FinalFixture, BUSY, NAME, CONTENT, DAY, WORK
 
 
-class FinalStorageTests(FinalFixture):
+class FinalStorageTests(FinalFixture, unittest.TestCase):
     def test_backup_does_not_accept_live_wal_as_standalone(self):
         path = paths.db_path()
         with closing(db.connect()) as conn:
@@ -142,7 +143,7 @@ class FinalStorageTests(FinalFixture):
         self.assertEqual(self.digest(), before)
 
 
-class FinalArchiveAndStartupTests(FinalFixture):
+class FinalArchiveAndStartupTests(FinalFixture, unittest.TestCase):
     def test_archive_manual_copy_without_live_database_reports_failure(self):
         page = self.page(BackupsTab)
         with patch.object(backups_ui, "make_backup", return_value=None), \
@@ -259,5 +260,4 @@ class FinalArchiveAndStartupTests(FinalFixture):
 
 
 if __name__ == "__main__":
-    import unittest
     unittest.main()

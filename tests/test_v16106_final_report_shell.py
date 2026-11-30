@@ -1,4 +1,5 @@
 """Final report-editor and UI acceptance: exercise concrete remaining branches."""
+import unittest
 from unittest.mock import Mock, patch
 import sqlite3
 
@@ -16,7 +17,7 @@ from src.uk728.ui_editors import CopyPasteTable, SECTION_REPAIR, SECTION_MANAGEM
 from audit_final_fixture import FinalFixture, BUSY, NAME, CONTENT, WORK
 
 
-class FinalReportsTests(FinalFixture):
+class FinalReportsTests(FinalFixture, unittest.TestCase):
     def test_reference_dialog_empty_section_disables_accept(self):
         dialog = self.page(lambda: AddFromReferenceDialog(CONTENT))
         self.assertFalse(dialog.add_button.isEnabled())
@@ -341,7 +342,7 @@ class FinalReportsTests(FinalFixture):
         question.assert_not_called()
 
 
-class FinalMassAndShellTests(FinalFixture):
+class FinalMassAndShellTests(FinalFixture, unittest.TestCase):
     def mass_page(self):
         ident = self.work()
         self.make_report()
@@ -467,7 +468,7 @@ class FinalMassAndShellTests(FinalFixture):
         self.assertEqual(button.objectName(), "QuietAction")
 
 
-class FinalSharedTableTests(FinalFixture):
+class FinalSharedTableTests(FinalFixture, unittest.TestCase):
     def table(self, rows=2, cols=3):
         table = self.page(lambda: CopyPasteTable(rows, cols))
         for row in range(rows):
@@ -616,5 +617,4 @@ class FinalSharedTableTests(FinalFixture):
 
 
 if __name__ == "__main__":
-    import unittest
     unittest.main()

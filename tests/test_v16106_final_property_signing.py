@@ -1,5 +1,6 @@
 """Remaining business-editor paths, selected from the 777-test coverage inventory."""
 import sqlite3
+import unittest
 from unittest.mock import Mock, patch
 
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
@@ -15,7 +16,7 @@ from test_v16106_defensive_branches import ink_image
 from audit_final_fixture import FinalFixture, BUSY, NAME, NOTES, CONTENT, DAY, WORK
 
 
-class PropertyAndDirectoryFinalTests(FinalFixture):
+class PropertyAndDirectoryFinalTests(FinalFixture, unittest.TestCase):
     def test_unselected_property_actions_are_non_destructive(self):
         second = db.execute("INSERT INTO companies(name) VALUES(?)", (WORK,))
         company = self.page(CompaniesTab)
@@ -438,7 +439,7 @@ class PropertyAndDirectoryFinalTests(FinalFixture):
         self.assertEqual(page.current_id, ident)
 
 
-class SignatoryFinalTests(FinalFixture):
+class SignatoryFinalTests(FinalFixture, unittest.TestCase):
     def card(self, *, company=True):
         return self.page(lambda: SignatoryListDialog(
             **({"company_id": self.company} if company else {"house_id": self.house})))
@@ -627,5 +628,4 @@ class SignatoryFinalTests(FinalFixture):
 
 
 if __name__ == "__main__":
-    import unittest
     unittest.main()

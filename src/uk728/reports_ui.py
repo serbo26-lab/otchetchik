@@ -40,6 +40,9 @@ from .ui_labels import (
 )
 
 
+CREATE_REPORT_ERROR_TITLE = "Не удалось создать"
+
+
 class ReportChangedError(ValueError):
     """The persisted report no longer matches the loaded editor."""
 
@@ -994,7 +997,7 @@ class ReportsTab(BaseTab):
             try:
                 house = db.row(HOUSE_COMPANY_SQL, (hid,))
             except (ValueError, OSError, sqlite3.Error) as exc:
-                QMessageBox.warning(self, "Не удалось создать", str(exc))
+                QMessageBox.warning(self, CREATE_REPORT_ERROR_TITLE, str(exc))
                 return
             cid = house["company_id"] if house else None
         if not cid:
@@ -1006,7 +1009,7 @@ class ReportsTab(BaseTab):
                 context=f"УО: {self.company_filter.currentText()}\nДом: {self.house_filter.currentText()}",
             )
         except (ValueError, OSError, sqlite3.Error) as exc:
-            QMessageBox.warning(self, "Не удалось создать", str(exc))
+            QMessageBox.warning(self, CREATE_REPORT_ERROR_TITLE, str(exc))
             return
         created = self._create_from_dialog(dlg, cid, hid)
         if created is None:
@@ -1046,7 +1049,7 @@ class ReportsTab(BaseTab):
             try:
                 rid = db.create_report(int(cid), int(hid), int(year), p_start, p_end, show_period)
             except (ValueError, OSError, sqlite3.Error) as exc:
-                QMessageBox.warning(self, "Не удалось создать", f"Проверьте период или повторите запись.\n\n{exc}")
+                QMessageBox.warning(self, CREATE_REPORT_ERROR_TITLE, f"Проверьте период или повторите запись.\n\n{exc}")
                 continue
             return rid, year
         return None
