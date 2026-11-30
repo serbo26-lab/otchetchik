@@ -12,6 +12,9 @@ from typing import Any
 from .report_signing import verify_snapshot
 from .utils import finite_total
 
+CONTENT_SECTION = "Содержание"
+REPAIR_SECTION = "Текущий ремонт"
+
 
 def _date(value: Any) -> date | None:
     raw = str(value or "").strip()
@@ -126,9 +129,9 @@ def _check_numbers(bundle, report, house, errors):
         ("Площадь", [house], ("total_area",)),
         ("Общие сведения", [report], ("management_cost", "repair_start_balance",
           "repair_accrual", "repair_work_cost", "repair_end_balance")),
-        ("Содержание", bundle.get("content") or [],
+        (CONTENT_SECTION, bundle.get("content") or [],
          ("unit_price", "plan_qty", "plan_cost", "actual_qty", "actual_cost")),
-        ("Текущий ремонт", bundle.get("repair") or [], ("cost",)),
+        (REPAIR_SECTION, bundle.get("repair") or [], ("cost",)),
         ("Управление", bundle.get("management") or [], ("unit_price", "qty", "cost")),
         ("Начисления", bundle.get("financials") or [], ("debt_start", "accrued", "paid", "debt_end")),
         ("Претензионная работа", [bundle.get("claims") or {}],
@@ -142,8 +145,8 @@ def _check_numbers(bundle, report, house, errors):
 
 def _check_totals(bundle, errors):
     sections = (
-        ("Содержание", "content", ("plan_cost", "actual_cost")),
-        ("Текущий ремонт", "repair", ("cost",)),
+        (CONTENT_SECTION, "content", ("plan_cost", "actual_cost")),
+        (REPAIR_SECTION, "repair", ("cost",)),
         ("Управление", "management", ("cost",)),
         ("Начисления", "financials", ("debt_start", "accrued", "paid", "debt_end")),
     )
@@ -183,8 +186,8 @@ def _check_section_rows(section, key, entries, errors):
 def _check_sections(bundle, errors, warnings):
     counts = {}
     for section, key in (
-        ("Содержание", "content"),
-        ("Текущий ремонт", "repair"),
+        (CONTENT_SECTION, "content"),
+        (REPAIR_SECTION, "repair"),
         ("Управление (внутренние строки)", "management"),
         ("Начисления и поступления", "financials"),
     ):
