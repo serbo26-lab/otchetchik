@@ -7,8 +7,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
+from PySide6.QtCore import Qt, QCoreApplication, QEvent
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QDialog
 
 from src.uk728 import db, paths
@@ -30,7 +30,7 @@ class ReportWorkflowTests(TestCase):
         self.addCleanup(self.filesystem.stop)
         db.init_db()
         self.window = MainWindow()
-        self.addCleanup(self.window.close)
+        self.addCleanup(self._dispose_window)
         self.company_id = db.execute("INSERT INTO companies(name) VALUES(?)", ("УК Для Отчетности",))
         self.house_id = db.execute(
             "INSERT INTO houses(company_id,address,total_area) VALUES(?,?,?)",
@@ -47,15 +47,28 @@ class ReportWorkflowTests(TestCase):
         self.page.refresh()
         self.assertEqual(self.page.current_id, self.report_id)
 
+    def _dispose_window(self):
+        self.window.timer.stop()
+        self.window.context_timer.stop()
+        self.window.reports_tab._autosave_timer.stop()
+        self.window.close()
+        self.window.reports_tab._autosave_timer.stop()
+        self.window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+
     def test_real_autosave_timer_persists_last_edit(self):
         self.page.notes.setPlainText("Учебное первое изменение")
         self.page.notes.setPlainText("Учебное последнее изменение")
         self.assertTrue(self.page._autosave_timer.isActive())
-        for _ in range(30):
-            if not self.page._dirty_report:
-                break
-            QTest.qWait(100)
-        self.assertFalse(self.page._dirty_report)
+        timeout = QSignalSpy(self.page._autosave_timer.timeout)
+        with patch.object(self.page, "msg", wraps=self.page.msg) as messages:
+            for _ in range(100):
+                if timeout.count():
+                    break
+                QTest.qWait(100)
+        self.assertGreater(timeout.count(), 0, "Actual Qt autosave timer did not fire")
+        self.assertFalse(self.page._dirty_report, str(messages.call_args_list))
         saved = db.row("SELECT notes FROM reports WHERE id=?", (self.report_id,))
         self.assertEqual(saved["notes"], "Учебное последнее изменение")
 
