@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from typing import Any
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -16,10 +17,10 @@ from . import db
 from .db import connect
 from .exporters import export_docx, export_pdf, export_xlsx
 from .paths import make_backup
-from .utils import finite_total, full_year_period, iso_date, money, to_float
+from .utils import finite_total, full_year_period, iso_date, money, record_id, to_float
 from .ui_shell import ActionFlowLayout
 from .report_storage import sync_report_rows
-from .template_storage import template_item_cost
+from .template_storage import read_template_snapshot, template_item_cost
 from .report_signing_dialog import ReportSigningDialog
 from .report_review import inspect_report, review_text, bundle_fingerprint
 from .ui_components import ContentCard, action_panel, table_card_with_selection, fit_table_columns
@@ -203,6 +204,7 @@ class ReportsTab(BaseTab):
         self._loading_report = False
         self._saving_report = False
         self._dirty_report = False
+        self._edit_revision = 0
         self._loaded_report_snapshot = None
         self._review_dirty = True
         self._review_snapshot = None
@@ -385,7 +387,7 @@ class ReportsTab(BaseTab):
         layout.addWidget(action_panel("Следующий шаг", button, primary=button))
 
     def add_blank_report_row(self, section: str):
-        if not self.current_id:
+        if not self.current_id or section not in (SECTION_CONTENT, SECTION_REPAIR, SECTION_MANAGEMENT):
             return
         if section == SECTION_CONTENT:
             table, add = self.content_table, self.add_content_row
@@ -443,6 +445,7 @@ class ReportsTab(BaseTab):
         if self._loading_report or self._saving_report or not self.current_id:
             return
         self._dirty_report = True
+        self._edit_revision += 1
         self._invalidate_review()
         self._autosave_timer.start(700)
         win = self.window()
@@ -1006,10 +1009,13 @@ class ReportsTab(BaseTab):
             self.year_filter.setValue(year)
         finally:
             self.year_filter.blockSignals(blocked)
-        self.current_id = rid; self.refresh()
-        for i in range(self.list.count()):
-            if self.list.item(i).data(Qt.UserRole) == rid:
-                self.list.setCurrentRow(i); break
+        self.current_id = rid
+        try:
+            self.refresh()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            self._loaded_report_snapshot = None
+            self._clear_failed_report_load(exc)
+            self.msg(f"Отчет создан, но список не обновлен: {exc}. Обновите список.")
 
     def _require_current_report_snapshot(self, conn, rid):
         try:
@@ -1053,12 +1059,12 @@ class ReportsTab(BaseTab):
         ) != QMessageBox.Yes:
             return
         try:
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute("BEGIN")
                 self._require_current_report_snapshot(conn, rid)
             if make_backup("before_delete_report") is None:
                 raise RuntimeError("Резервная копия базы не создана.")
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
                 self._require_current_report_snapshot(conn, rid)
                 conn.execute("DELETE FROM reports WHERE id=?", (rid,))
@@ -1072,7 +1078,12 @@ class ReportsTab(BaseTab):
         self._loaded_report_snapshot = None
         self._invalidate_review()
         self._update_report_actions()
-        self.refresh()
+        try:
+            self.refresh()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            self._clear_failed_report_load(exc)
+            self.msg(f"Отчет удален, но список не обновлен: {exc}. Обновите список.")
+            return
         self.msg("Отчет удален")
 
     def _restore_report_selection(self, old_id, exc):
@@ -1293,32 +1304,45 @@ class ReportsTab(BaseTab):
         if not self.current_id:
             self.msg("Сначала выберите или создайте отчёт.")
             return
+        report_id = self.current_id
         try:
             self.flush_autosave()
             from .assistant_work_list_ui import AssistantWorkListDialog
-            dialog = AssistantWorkListDialog(int(self.current_id), self)
+            dialog = AssistantWorkListDialog(int(report_id), self)
         except Exception as exc:
             QMessageBox.warning(
                 self, "Не удалось открыть перечень Ассистента", str(exc)
             )
             return
-        if dialog.exec() == QDialog.Accepted and dialog.import_result:
-            if (dialog.import_result.added_content
-                    or dialog.import_result.added_repair):
-                self._load_current()
+        if dialog.exec() != QDialog.Accepted or not dialog.import_result:
+            return
+        if not (dialog.import_result.added_content or dialog.import_result.added_repair):
+            return
+        if self.current_id != report_id:
+            return
+        if self._dirty_report:
+            self.msg("Перечень сохранен, но в редакторе есть новые изменения. Проверьте их перед обновлением отчета.")
+            return
+        self._load_current()
 
     def add_from_reference(self, category: str):
         if not self.current_id:
             self.msg("Сначала выберите или создайте отчет.")
             return
+        if category not in (SECTION_CONTENT, SECTION_REPAIR, SECTION_MANAGEMENT):
+            return
         report_id = self.current_id
-        dlg = AddFromReferenceDialog(category, self)
-        if dlg.exec() != QDialog.Accepted or not dlg.selected_id:
+        try:
+            dlg = AddFromReferenceDialog(category, self)
+            if dlg.exec() != QDialog.Accepted or not dlg.selected_id:
+                return
+            if self.current_id != report_id:
+                self.msg("Отчет изменился. Повторите выбор работы.")
+                return
+            r = db.row("SELECT * FROM work_items WHERE id=? AND is_active=1", (dlg.selected_id,))
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            QMessageBox.warning(self, "Работа недоступна", str(exc))
             return
-        if self.current_id != report_id:
-            self.msg("Отчет изменился. Повторите выбор работы.")
-            return
-        r = db.row("SELECT * FROM work_items WHERE id=? AND is_active=1", (dlg.selected_id,))
         if not r or normalize_section(r["category"], "") != category:
             QMessageBox.warning(self, "Работа недоступна", "Работа удалена или изменен ее раздел. Повторите выбор.")
             return
@@ -1335,9 +1359,11 @@ class ReportsTab(BaseTab):
         else:
             self.add_repair_row({"work_item_id": r["id"], "name": r["name"], "source": REFERENCE_SOURCE})
 
-    def _template_section(self, template_id: int, fallback: str) -> str:
-        tr = db.row("SELECT category FROM templates WHERE id=?", (template_id,))
-        return normalize_section(row_get(tr, "category", fallback), fallback)
+    @staticmethod
+    def _template_snapshot(template_id):
+        with closing(connect()) as conn:
+            conn.execute("BEGIN")
+            return read_template_snapshot(conn, template_id)
 
     def _template_item_section(self, item: Any, template_section: str) -> str:
         section = template_section
@@ -1364,7 +1390,7 @@ class ReportsTab(BaseTab):
             target_table = self.management_table
         return target_table
 
-    def _apply_template_items(self, tid, target_section, template_section):
+    def _apply_template_items(self, items, target_section, template_section):
         prepared = []
         skipped = 0
         target_table = self._template_target_table(target_section)
@@ -1372,7 +1398,7 @@ class ReportsTab(BaseTab):
                      for row in range(target_table.rowCount()) if target_table.value(row, 1)}
         known_names = {target_table.value(row, 2).strip().casefold()
                        for row in range(target_table.rowCount()) if target_table.value(row, 2).strip()}
-        for it in db.named_rows("SELECT * FROM template_items WHERE template_id=? ORDER BY position,id", (tid,)):
+        for it in items:
             item_section = self._template_item_section(it, template_section)
             if item_section != target_section:
                 skipped += 1
@@ -1382,6 +1408,9 @@ class ReportsTab(BaseTab):
             if (work_key and work_key in known_ids) or (name_key and name_key in known_names):
                 skipped += 1
                 continue
+            if not name_key:
+                raise ValueError("В шаблоне есть строка без наименования.")
+            record_id(it["work_item_id"], allow_empty=True)
             cost = template_item_cost(it)
             if work_key:
                 known_ids.add(work_key)
@@ -1400,6 +1429,11 @@ class ReportsTab(BaseTab):
             self.msg("Выберите шаблон для этого раздела.")
             return
         report_id = self.current_id
+        try:
+            expected = self._template_snapshot(tid)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            QMessageBox.warning(self, "Шаблон не применен", str(exc))
+            return
         if QMessageBox.question(
             self, APPLY_TEMPLATE_TEXT,
             f"Добавить строки шаблона «{combo.currentText()}» в раздел «{target_section}»?",
@@ -1409,16 +1443,17 @@ class ReportsTab(BaseTab):
         if self.current_id != report_id or combo.currentData() != tid:
             self.msg("Выбор изменился. Повторите применение шаблона.")
             return
-        template_section = self._template_section(int(tid), "")
-        if template_section != target_section:
-            QMessageBox.warning(self, "Шаблон недоступен", "Шаблон удален или изменен его раздел. Повторите выбор.")
-            self.reload_template_combo()
-            return
         table = self._template_target_table(target_section)
         first = table.rowCount()
         try:
-            added, skipped = self._apply_template_items(tid, target_section, template_section)
-        except (ValueError, sqlite3.Error) as exc:
+            current = self._template_snapshot(tid)
+            if current is None or normalize_section(current[0]["category"], "") != target_section:
+                self.reload_template_combo()
+                raise ValueError("Шаблон удален или изменен его раздел. Повторите выбор.")
+            if current != expected:
+                raise ValueError("Состав шаблона изменился. Повторите применение.")
+            added, skipped = self._apply_template_items(current[1], target_section, target_section)
+        except (ValueError, OSError, sqlite3.Error) as exc:
             QMessageBox.warning(self, "Шаблон не применен", str(exc))
             return
         if added:
@@ -1486,6 +1521,7 @@ class ReportsTab(BaseTab):
         try:
             self.save()
         except ReportChangedError as exc:
+            target = (self.current_id, self._edit_revision)
             answer = QMessageBox.question(
                 self, "Отчет изменился",
                 f"{exc}\n\nОткрыть актуальные данные из базы? "
@@ -1494,6 +1530,9 @@ class ReportsTab(BaseTab):
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             )
             if answer == QMessageBox.Yes:
+                if target != (self.current_id, self._edit_revision):
+                    self.msg("Редактор изменился. Повторите сохранение.")
+                    return
                 self._autosave_timer.stop()
                 self._dirty_report = False
                 self._load_current()
@@ -1548,8 +1587,8 @@ class ReportsTab(BaseTab):
         meta = meta_item.data(Qt.UserRole) if meta_item else None
         meta = meta if isinstance(meta, dict) else {}
         common = {
-            "id": int(widget.value(row_index, 0) or 0),
-            "work_item_id": int(widget.value(row_index, 1) or 0) or None,
+            "id": record_id(widget.value(row_index, 0), allow_empty=True),
+            "work_item_id": record_id(widget.value(row_index, 1), allow_empty=True) or None,
             "name": name,
             "source": meta.get("source", MANUAL_SOURCE),
             "is_manual": meta.get("is_manual", 1),
@@ -1584,10 +1623,13 @@ class ReportsTab(BaseTab):
             if payer in payer_types:
                 raise ValueError(f"Повторяется вид плательщика: {payer}")
             payer_types.append(payer)
-        stored = {row[0] for row in conn.execute(
-            "SELECT payer_type FROM report_financials WHERE report_id=?", (rid,))}
-        if set(payer_types) != stored:
+        stored = {row["payer_type"]: row["id"] for row in conn.execute(
+            "SELECT id,payer_type FROM report_financials WHERE report_id=?", (rid,))}
+        if set(payer_types) != set(stored):
             raise ValueError("Изменился состав плательщиков. Финансовые данные не сохранены.")
+        for index, payer in enumerate(payer_types):
+            if record_id(self.finance_table.value(index, 0)) != stored[payer]:
+                raise ValueError("Изменился идентификатор плательщика. Финансовые данные не сохранены.")
         return payer_types
 
     def _sync_finance_and_claims(self, conn, rid):
@@ -1625,7 +1667,9 @@ class ReportsTab(BaseTab):
         # Update hidden IDs before allowing UI change signals to mark new edits.
         for widget, inserts in inserted_rows:
             for row_index, record_id in inserts:
-                widget.set_value(row_index, 0, record_id)
+                item = widget.item(row_index, 0)
+                item.setText(str(record_id))
+                item.setToolTip(str(record_id))
 
     def save(self, silent: bool = False, refresh_after: bool = True):
         if not self.current_id:
@@ -1639,7 +1683,7 @@ class ReportsTab(BaseTab):
         if hasattr(win, "set_save_status"):
             win.set_save_status("saving")
         try:
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
                 self._require_current_report_snapshot(conn, rid)
                 self._save_report_fields(conn, rid)
@@ -1663,7 +1707,10 @@ class ReportsTab(BaseTab):
         if not silent:
             self.msg("Отчет сохранен")
         if refresh_after:
-            self.refresh()
+            try:
+                self.refresh()
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                self.msg(f"Отчет сохранен, но список не обновлен: {exc}")
 
     def _reviewed_export_id(self):
         if not self.current_id:
@@ -1675,7 +1722,8 @@ class ReportsTab(BaseTab):
             )
             self.report_tabs.setCurrentIndex(self.report_tabs.count() - 1)
             return None
-        rid, fingerprint, review = self._review_snapshot
+        confirmed_snapshot = self._review_snapshot
+        rid, fingerprint, review = confirmed_snapshot
         if rid != int(self.current_id):
             self._invalidate_review()
             self.msg("Отчет изменился. Выполните проверку заново.")
@@ -1705,6 +1753,9 @@ class ReportsTab(BaseTab):
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             ) != QMessageBox.Yes:
                 return None
+        if self._review_snapshot is not confirmed_snapshot:
+            self.msg("Результат проверки изменился. Подтвердите выгрузку повторно.")
+            return None
         return rid
 
     def _checked_export_bundle(self, rid):

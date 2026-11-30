@@ -34,6 +34,8 @@ def template_item_cost(item):
     cost = price * quantity
     if not all(isfinite(value) for value in (price, quantity, cost)):
         raise ValueError("Шаблон содержит некорректное число или переполнение расчета.")
+    if price and quantity and not cost:
+        raise ValueError("Шаблон содержит слишком малый результат расчета.")
     return cost
 
 
