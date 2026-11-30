@@ -148,10 +148,16 @@ class BackupsTab(BaseTab):
                 self, "Сведения Ассистента не обновлены",
                 f"{exc}\n\nБаза Ассистента не изменялась."
             )
-            self.update_assistant_status(f"Последняя попытка: ошибка чтения ({exc}).")
+            self._show_sync_status(f"Последняя попытка: ошибка чтения ({exc}).")
             return
         if is_main_window:
-            win.reload_after_assistant_sync()
+            try:
+                win.reload_after_assistant_sync()
+            except Exception as exc:
+                self._show_sync_status(f"Синхронизация сохранена, но интерфейс не обновлён: {exc}")
+                QMessageBox.warning(self, "Данные сохранены",
+                                    f"Не удалось обновить интерфейс: {exc}. Откройте вкладку заново.")
+                return
         message = (
             f"Загружено: УО — {result.organizations}, домов — {result.houses}, "
             f"подписантов — {result.signatories}. "
@@ -170,8 +176,15 @@ class BackupsTab(BaseTab):
                 f" У {result.missing_management_start} домов в источнике "
                 "не указана дата начала управления."
             )
-        self.update_assistant_status(message)
+        self._show_sync_status(message)
         self.msg("Данные Ассистента прочитаны. Изменена только локальная база Отчётчика.")
+
+    def _show_sync_status(self, message):
+        try:
+            self.update_assistant_status(message)
+        except Exception as exc:
+            self.assistant_summary.setText(message + f"\nНе удалось обновить состояние подключения: {exc}")
+            self.assistant_sync_button.setEnabled(False)
 
     def choose_assistant_source(self):
         default = assistant_source.configured_source_path()

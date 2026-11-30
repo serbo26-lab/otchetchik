@@ -52,7 +52,7 @@ def finite_total(values: Iterable[Any]) -> float:
     """Keep the established float accumulation order, but never return infinity."""
     total = 0.0
     for value in values:
-        raw = str(value if value is not None else "").strip().replace("\\xa0", "").replace(" ", "").replace(",", ".")
+        raw = str(value if value is not None else "").strip().replace("\xa0", "").replace(" ", "").replace(",", ".")
         try:
             number = float(Decimal(raw)) if raw else 0.0
         except (InvalidOperation, ValueError, OverflowError):

@@ -257,7 +257,16 @@ class MassApplyTab(BaseTab):
         self.updateGeometry()
 
     def _company_changed(self):
-        self._load_target_houses()
+        try:
+            self._load_target_houses()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            blocked = self.company.blockSignals(True)
+            try:
+                self.company.setCurrentIndex(self.company.findData(self._target_company_id))
+            finally:
+                self.company.blockSignals(blocked)
+            self.mark_dirty()
+            self.status_label.setText(f"Не удалось загрузить дома: {exc}")
 
     def _load_target_houses(self):
         cid = self.company.currentData()
@@ -265,13 +274,13 @@ class MassApplyTab(BaseTab):
         checked = {int(self.house_list.item(i).data(Qt.UserRole))
                    for i in range(self.house_list.count())
                    if self.house_list.item(i).checkState() == Qt.Checked} if same_company else set()
-        self.house_list.blockSignals(True)
-        self.house_list.clear()
-        if cid is not None:
-            houses = db.named_rows(
-                "SELECT id,address,total_area FROM houses WHERE company_id=? AND status!='Архив' ORDER BY address,id",
-                (cid,),
-            )
+        houses = db.named_rows(
+            "SELECT id,address,total_area FROM houses WHERE company_id=? AND status!='Архив' ORDER BY address,id",
+            (cid,),
+        ) if cid is not None else []
+        blocked = self.house_list.blockSignals(True)
+        try:
+            self.house_list.clear()
             for house in houses:
                 hid = int(house["id"])
                 item = QListWidgetItem(
@@ -282,7 +291,8 @@ class MassApplyTab(BaseTab):
                 # Never silently select every house when switching UO.
                 item.setCheckState(Qt.Checked if (same_company and hid in checked) else Qt.Unchecked)
                 self.house_list.addItem(item)
-        self.house_list.blockSignals(False)
+        finally:
+            self.house_list.blockSignals(blocked)
         has_houses = self.house_list.count() > 0
         self.house_list.setVisible(has_houses)
         self.no_houses_hint.setVisible(not has_houses)
@@ -393,16 +403,19 @@ class MassApplyTab(BaseTab):
         if previous_company is not None and self.company.findData(previous_company) >= 0:
             self.company.setCurrentIndex(self.company.findData(previous_company))
         old_work = self.work.currentData()
-        self.work.blockSignals(True)
-        self.work.clear()
-        self.work.addItem("Выберите работу / услугу", None)
-        for item in db.named_rows(
+        works = db.named_rows(
             "SELECT * FROM work_items WHERE is_active=1 ORDER BY group_name,subgroup_name,category,name"
-        ):
-            self.work.addItem(work_display(item), item["id"])
-        if old_work is not None and self.work.findData(old_work) >= 0:
-            self.work.setCurrentIndex(self.work.findData(old_work))
-        self.work.blockSignals(False)
+        )
+        blocked = self.work.blockSignals(True)
+        try:
+            self.work.clear()
+            self.work.addItem("Выберите работу / услугу", None)
+            for item in works:
+                self.work.addItem(work_display(item), item["id"])
+            if old_work is not None and self.work.findData(old_work) >= 0:
+                self.work.setCurrentIndex(self.work.findData(old_work))
+        finally:
+            self.work.blockSignals(blocked)
         self.work._update_selected_tooltip(self.work.currentText())
         self._load_target_houses()
 

@@ -401,7 +401,9 @@ class ReportsTab(BaseTab):
             table.setFocus()
 
     def _delete_selected_report_rows(self, table):
-        count = len(table.selected_visible_rows())
+        report_id = self.current_id
+        before = table.selected_row_snapshot()
+        count = len(before)
         if count == 0:
             self.msg("Выделите строки, которые требуется удалить.")
             return
@@ -410,8 +412,11 @@ class ReportsTab(BaseTab):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         ) != QMessageBox.Yes:
             return
-        table.delete_selected_rows(confirmed=True)
-        self.schedule_autosave()
+        if self.current_id != report_id or table.selected_row_snapshot() != before:
+            self.msg("Отчет или выбранные строки изменились. Повторите удаление.")
+            return
+        if table.delete_selected_rows(confirmed=True):
+            self.schedule_autosave()
 
     def _connect_autosave_signals(self) -> None:
         # Автосохранение отчета должно срабатывать не только при переходе между
@@ -828,12 +833,35 @@ class ReportsTab(BaseTab):
 
     def _on_company_filter_changed(self, *_args):
         # The old house list is still intact until the previous report is saved.
-        if self._save_before_filter_change():
+        if not self._save_before_filter_change():
+            return
+        old_houses = [(self.house_filter.itemText(i), self.house_filter.itemData(i))
+                      for i in range(self.house_filter.count())]
+        try:
             self.reload_houses_filter()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            blocked = self.house_filter.blockSignals(True)
+            try:
+                self.house_filter.clear()
+                for label, ident in old_houses:
+                    self.house_filter.addItem(label, ident)
+            finally:
+                self.house_filter.blockSignals(blocked)
+            self._report_filter_error(exc)
 
     def _on_report_filter_changed(self, *_args):
         if self._save_before_filter_change():
-            self.refresh()
+            try:
+                self.refresh()
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                self._report_filter_error(exc)
+
+    def _report_filter_error(self, exc):
+        self._restore_report_filters()
+        win = self.window()
+        if hasattr(win, "set_save_status"):
+            win.set_save_status("error")
+        self.msg(f"Не удалось загрузить список отчетов: {exc}")
 
     def reload_filters(self):
         self.flush_autosave()
@@ -855,37 +883,43 @@ class ReportsTab(BaseTab):
         old_data = self.house_filter.currentData()
         old_text = self.house_filter.currentText()
         cid = self.company_filter.currentData()
-        self.house_filter.blockSignals(True)
-        self.house_filter.clear(); self.house_filter.addItem("Выберите дом", None)
         data = db.rows(
             "SELECT id, address AS name FROM houses WHERE company_id=? ORDER BY address",
             (cid,),
         ) if cid is not None else []
-        for r in data:
-            self.house_filter.addItem(r["name"], r["id"])
-        restore_combo_selection(self.house_filter, old_data, old_text)
-        if len(data) == 1 and self.house_filter.currentData() is None:
-            self.house_filter.setCurrentIndex(1)
-        self.house_filter.blockSignals(False)
+        blocked = self.house_filter.blockSignals(True)
+        try:
+            self.house_filter.clear()
+            self.house_filter.addItem("Выберите дом", None)
+            for r in data:
+                self.house_filter.addItem(r["name"], r["id"])
+            restore_combo_selection(self.house_filter, old_data, old_text)
+            if len(data) == 1 and self.house_filter.currentData() is None:
+                self.house_filter.setCurrentIndex(1)
+        finally:
+            self.house_filter.blockSignals(blocked)
         if refresh:
             self.refresh()
 
     def _fill_template_combo(self, combo: QComboBox, section: str) -> None:
         old_data = combo.currentData()
         old_text = combo.currentText()
-        combo.blockSignals(True)
-        combo.clear()
         target = normalize_section(section, section)
-        for r in db.named_rows("SELECT * FROM templates ORDER BY name"):
-            r_section = normalize_section(row_get(r, "category", ""), "")
-            if r_section != target:
-                continue
-            title = f"{r['name']} · {r_section}"
-            combo.addItem(title, r["id"])
-            combo.setItemData(combo.count() - 1, title, Qt.ToolTipRole)
-        restore_combo_selection(combo, old_data, old_text)
-        combo.setToolTip(combo.currentText())
-        combo.blockSignals(False)
+        records = db.named_rows("SELECT * FROM templates ORDER BY name")
+        blocked = combo.blockSignals(True)
+        try:
+            combo.clear()
+            for r in records:
+                r_section = normalize_section(row_get(r, "category", ""), "")
+                if r_section != target:
+                    continue
+                title = f"{r['name']} · {r_section}"
+                combo.addItem(title, r["id"])
+                combo.setItemData(combo.count() - 1, title, Qt.ToolTipRole)
+            restore_combo_selection(combo, old_data, old_text)
+            combo.setToolTip(combo.currentText())
+        finally:
+            combo.blockSignals(blocked)
 
     def reload_template_combo(self):
         # В каждом разделе показываем только шаблоны этого раздела.
@@ -903,36 +937,35 @@ class ReportsTab(BaseTab):
         # Before rebuilding the report list, persist the report still on screen.
         if self._dirty_report and self.current_id and not self._loading_report:
             self.flush_autosave()
-        self._last_report_filters = self._current_report_filters()
         target_id = self.current_id
-        self.list.blockSignals(True)
-        self.list.clear()
         params = [self.year_filter.value()]
         sql = "SELECT r.*, h.address FROM reports r LEFT JOIN houses h ON h.id=r.house_id WHERE r.year=?"
-        # A report must not appear until the user has a specific UO
-        # and a specific house. Avoid opening the first report in a global list.
-        if self.company_filter.currentData() is None or self.house_filter.currentData() is None:
-            self.list.blockSignals(False)
-            self.current_id = None
-            self._invalidate_review()
-            self._update_report_actions()
-            return
-        sql += " AND r.company_id=? AND r.house_id=?"
-        params.extend((self.company_filter.currentData(), self.house_filter.currentData()))
-        sql += " ORDER BY h.address, r.period_start"
-        select_row = -1
-        for r in db.named_rows(sql, tuple(params)):
-            start = r["period_start"] or "начало не указано"
-            end = r["period_end"] or "конец не указан"
-            item = QListWidgetItem(
-                f"{r['address'] or 'Дом'} · {r['year']} · {start} — {end} · {r['status']}"
-            )
-            item.setToolTip(item.text())
-            item.setData(Qt.UserRole, r["id"])
-            self.list.addItem(item)
-            if target_id is not None and r["id"] == target_id:
-                select_row = self.list.count() - 1
-        self.list.blockSignals(False)
+        # Read before changing the visible list, so an unavailable database
+        # cannot discard the previous selection or leave signals blocked.
+        records = []
+        if self.company_filter.currentData() is not None and self.house_filter.currentData() is not None:
+            sql += " AND r.company_id=? AND r.house_id=?"
+            params.extend((self.company_filter.currentData(), self.house_filter.currentData()))
+            sql += " ORDER BY h.address, r.period_start"
+            records = db.named_rows(sql, tuple(params))
+        self._last_report_filters = self._current_report_filters()
+        blocked = self.list.blockSignals(True)
+        try:
+            self.list.clear()
+            select_row = -1
+            for r in records:
+                start = r["period_start"] or "начало не указано"
+                end = r["period_end"] or "конец не указан"
+                item = QListWidgetItem(
+                    f"{r['address'] or 'Дом'} · {r['year']} · {start} — {end} · {r['status']}"
+                )
+                item.setToolTip(item.text())
+                item.setData(Qt.UserRole, r["id"])
+                self.list.addItem(item)
+                if target_id is not None and r["id"] == target_id:
+                    select_row = self.list.count() - 1
+        finally:
+            self.list.blockSignals(blocked)
         if select_row >= 0:
             self.list.setCurrentRow(select_row)
         elif self.list.count() > 0:

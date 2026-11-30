@@ -117,6 +117,8 @@ def numeric_error(value: Any, label: str, *, whole: bool = False) -> str | None:
         return f"«{label}»: укажите число, например 1200 или 1 200,50."
     if not amount.is_finite() or not float("-inf") < float(amount) < float("inf"):
         return f"«{label}»: некорректное числовое значение."
+    if amount and not float(amount):
+        return f"«{label}»: слишком малое числовое значение."
     if whole and amount > Decimal(2**53 - 1):
         return f"«{label}»: слишком большое количество."
     if whole and (amount < 0 or amount != amount.to_integral_value()):
@@ -344,6 +346,8 @@ class CopyPasteTable(QTableWidget):
         return "\t".join(values)
 
     def paste_selection(self):
+        if not self.isEnabled():
+            return
         text = QGuiApplication.clipboard().text()
         if not text:
             return
@@ -456,15 +460,28 @@ class CopyPasteTable(QTableWidget):
         if event.type() == QEvent.EnabledChange:
             self.refresh_delete_action()
 
+    def selected_row_snapshot(self):
+        """Capture the exact selected rows before a modal confirmation."""
+        return tuple(
+            (row, tuple((id(item), item.text()) if item is not None else None
+                        for item in (self.item(row, col) for col in range(self.columnCount()))))
+            for row in self.selected_visible_rows()
+        )
+
     def delete_selected_rows(self, confirmed: bool = False):
         rows = self.selected_visible_rows()
-        if not rows:
+        if not rows or not self.allow_context_delete or not self.isEnabled():
             return False
+        before = self.selected_row_snapshot()
         if not confirmed and QMessageBox.question(
             self, DELETE_ROWS_TITLE,
             f"Удалить выбранные строки ({len(rows)})? Изменения будут сохранены при следующем сохранении формы.",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         ) != QMessageBox.Yes:
+            return False
+        if self.selected_row_snapshot() != before:
+            QMessageBox.warning(self, DELETE_ROWS_TITLE,
+                                "Выбранные строки изменились. Повторите удаление.")
             return False
         for row in rows:
             self.removeRow(row)
@@ -674,6 +691,10 @@ def restore_combo_selection(combo: QComboBox, old_data: Any = None, old_text: st
     idx = -1
     if old_data is not None:
         idx = combo.findData(old_data)
+    if old_data is not None and idx < 0:
+        # A different record with the same name is not the previous selection.
+        combo.setCurrentIndex(combo.findData(None))
+        return
     if idx < 0 and old_text:
         idx = combo.findText(old_text)
     if idx >= 0:
@@ -730,17 +751,22 @@ def work_display(row: Any) -> str:
 def fill_combo(combo: QComboBox, sql: str, params: tuple = (), empty: str | None = None, preserve: bool = True):
     old_data = combo.currentData() if preserve else None
     old_text = combo.currentText() if preserve else ""
-    combo.blockSignals(True)
-    combo.clear()
-    if empty is not None:
-        combo.addItem(empty, None)
-    for r in db.rows(sql, params):
-        fields = dict(r)
-        label = fields["name"] if "name" in fields else r[1]
-        combo.addItem(str(label), fields["id"])
-    if preserve:
-        restore_combo_selection(combo, old_data, old_text)
-    combo.blockSignals(False)
+    records = []
+    for row in db.rows(sql, params):
+        fields = dict(row)
+        label = fields["name"] if "name" in fields else row[1]
+        records.append((str(label), fields["id"]))
+    blocked = combo.blockSignals(True)
+    try:
+        combo.clear()
+        if empty is not None:
+            combo.addItem(empty, None)
+        for label, ident in records:
+            combo.addItem(label, ident)
+        if preserve:
+            restore_combo_selection(combo, old_data, old_text)
+    finally:
+        combo.blockSignals(blocked)
     if isinstance(combo, ClickComboBox):
         combo._update_selected_tooltip(combo.currentText())
 

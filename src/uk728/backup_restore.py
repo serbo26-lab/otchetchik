@@ -84,21 +84,23 @@ _UNIQUE_KEYS = {
     "report_financials": ("report_id", "payer_type"),
     "report_claims": ("report_id",),
 }
+_SET_NULL = "SET NULL"
+_CASCADE = "CASCADE"
 _REQUIRED_RELATIONS = (
-    ("houses", "company_id", "companies", "SET NULL"),
-    ("reports", "company_id", "companies", "SET NULL"),
-    ("reports", "house_id", "houses", "SET NULL"),
-    ("template_items", "template_id", "templates", "CASCADE"),
-    ("report_content_items", "report_id", "reports", "CASCADE"),
-    ("report_repair_items", "report_id", "reports", "CASCADE"),
-    ("report_management_items", "report_id", "reports", "CASCADE"),
-    ("report_financials", "report_id", "reports", "CASCADE"),
-    ("report_claims", "report_id", "reports", "CASCADE"),
-    ("signatories", "company_id", "companies", "CASCADE"),
-    ("signatories", "house_id", "houses", "CASCADE"),
-    ("signatory_images", "person_id", "signatories", "CASCADE"),
-    ("organization_signing", "company_id", "companies", "CASCADE"),
-    ("report_signing", "report_id", "reports", "CASCADE"),
+    ("houses", "company_id", "companies", _SET_NULL),
+    ("reports", "company_id", "companies", _SET_NULL),
+    ("reports", "house_id", "houses", _SET_NULL),
+    ("template_items", "template_id", "templates", _CASCADE),
+    ("report_content_items", "report_id", "reports", _CASCADE),
+    ("report_repair_items", "report_id", "reports", _CASCADE),
+    ("report_management_items", "report_id", "reports", _CASCADE),
+    ("report_financials", "report_id", "reports", _CASCADE),
+    ("report_claims", "report_id", "reports", _CASCADE),
+    ("signatories", "company_id", "companies", _CASCADE),
+    ("signatories", "house_id", "houses", _CASCADE),
+    ("signatory_images", "person_id", "signatories", _CASCADE),
+    ("organization_signing", "company_id", "companies", _CASCADE),
+    ("report_signing", "report_id", "reports", _CASCADE),
 )
 
 
