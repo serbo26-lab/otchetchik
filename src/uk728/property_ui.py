@@ -879,19 +879,7 @@ class HousesTab(BaseTab):
             return None
         return dates
 
-    def save(self, *_args, refresh_after: bool = True):
-        if not self.current_id:
-            self.msg("Сначала выберите или добавьте дом, затем заполните поля и сохраните.")
-            return
-        if (getattr(self, "_loaded_form_id", None) == self.current_id
-                and self._form_snapshot == self._form_signature()):
-            return True
-        if not self._validate_house_areas():
-            return False
-        dates = self._validated_house_dates()
-        if dates is None:
-            return False
-
+    def _house_area_values(self):
         residential = (
             to_float(self.residential_area.text())
             if self.residential_area.text().strip() else None
@@ -906,7 +894,27 @@ class HousesTab(BaseTab):
             total = to_float(self.area.text())
         if not isfinite(total):
             QMessageBox.warning(self, "Проверьте площади", "Сумма площадей превышает допустимый числовой диапазон.")
+            return None
+
+        return residential, non_residential, total
+
+    def save(self, *_args, refresh_after: bool = True):
+        if not self.current_id:
+            self.msg("Сначала выберите или добавьте дом, затем заполните поля и сохраните.")
+            return
+        if (getattr(self, "_loaded_form_id", None) == self.current_id
+                and self._form_snapshot == self._form_signature()):
+            return True
+        if not self._validate_house_areas():
             return False
+        dates = self._validated_house_dates()
+        if dates is None:
+            return False
+
+        areas = self._house_area_values()
+        if areas is None:
+            return False
+        residential, non_residential, total = areas
 
         try:
             with closing(connect()) as conn, conn:

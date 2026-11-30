@@ -201,16 +201,18 @@ class AssistantWorkListDialog(QDialog):
                     choice.blockSignals(blocked)
         self._update_apply_button()
 
-    def _apply(self) -> None:
-        if not self.apply_button.isEnabled():
-            return
-        selections = {
+    def _current_selections(self):
+        return {
             candidate.item_id: (
                 self.choices[row].currentData(),
                 self.table.item(row, 2).text().strip(),
             )
             for row, candidate in enumerate(self.preview.items)
         }
+    def _apply(self) -> None:
+        if not self.apply_button.isEnabled():
+            return
+        selections = self._current_selections()
         requested_repairs = sum(
             1 for section, _ in selections.values() if section == REPAIR
         )
@@ -227,6 +229,10 @@ class AssistantWorkListDialog(QDialog):
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             ) != QMessageBox.StandardButton.Yes:
                 return
+        if selections != self._current_selections() or not self.apply_button.isEnabled():
+            QMessageBox.warning(self, "Перенос отменён",
+                                "Выбор изменился. Проверьте строки и подтвердите перенос заново.")
+            return
         try:
             result = apply_selected(self.preview, selections)
         except (OSError, ValueError, sqlite3.Error, RuntimeError) as exc:

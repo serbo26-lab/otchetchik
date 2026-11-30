@@ -346,8 +346,12 @@ class MainWindow(QMainWindow):
             self._update_next_action(current)
             self._refresh_editor_save_status(current)
         except (AttributeError, RuntimeError):
+            self._next_page = None
+            self.page_header.next_button.hide()
             self.page_header.set_context("Рабочий контекст")
         except (sqlite3.Error, OSError, ValueError) as exc:
+            self._next_page = None
+            self.page_header.next_button.hide()
             self.page_header.set_context("Рабочий контекст недоступен")
             self.statusBar().showMessage(f"Не удалось обновить контекст: {exc}", 8000)
 

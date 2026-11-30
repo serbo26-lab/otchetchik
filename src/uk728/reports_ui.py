@@ -991,15 +991,23 @@ class ReportsTab(BaseTab):
             self.msg("Сначала выберите конкретный дом слева.")
             return
         if not cid:
-            house = db.row(HOUSE_COMPANY_SQL, (hid,))
+            try:
+                house = db.row(HOUSE_COMPANY_SQL, (hid,))
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                QMessageBox.warning(self, "Не удалось создать", str(exc))
+                return
             cid = house["company_id"] if house else None
         if not cid:
             self.msg("У дома не выбрана управляющая организация.")
             return
-        dlg = CreateReportDialog(
-            int(self.year_filter.value()), self,
-            context=f"УО: {self.company_filter.currentText()}\nДом: {self.house_filter.currentText()}",
-        )
+        try:
+            dlg = CreateReportDialog(
+                int(self.year_filter.value()), self,
+                context=f"УО: {self.company_filter.currentText()}\nДом: {self.house_filter.currentText()}",
+            )
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            QMessageBox.warning(self, "Не удалось создать", str(exc))
+            return
         created = self._create_from_dialog(dlg, cid, hid)
         if created is None:
             return

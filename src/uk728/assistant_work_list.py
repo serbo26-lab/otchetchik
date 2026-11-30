@@ -145,6 +145,9 @@ def _source_snapshot(path: Path, house_source_id: str, year: int):
                     "Автоматический выбор небезопасен."
                 )
             work_list = dict(lists[0])
+            list_key = str(work_list["id"] or "").strip()
+            if not list_key or list_key != str(work_list["id"]):
+                raise WorkListImportError("У перечня отсутствует корректный идентификатор.")
             if str(work_list["status"] or "").strip() != "placed":
                 raise WorkListImportError(
                     "Выбранный перечень не имеет статуса «Размещён» в "
@@ -280,6 +283,8 @@ def _selection_pair(pair):
 
 
 def _requested_rows(preview, selections):
+    if not isinstance(selections, dict):
+        raise WorkListImportError("Некорректный формат выбора позиции.")
     candidates = {c.item_id: c for c in preview.items}
     if set(selections) - set(candidates):
         raise WorkListImportError("В выборе обнаружены посторонние позиции.")
