@@ -6,6 +6,7 @@ from typing import Any
 from xml.sax.saxutils import escape
 
 from .db import load_report_bundle
+from .report_review import validate_export_numbers
 from .signing_export import append_excel, append_pdf, append_word
 from .paths import export_dir, safe_filename
 from .utils import balance_text, finite_total, format_date, is_full_year, money, to_float, validate_claim_counts
@@ -178,6 +179,7 @@ def _export_bundle(report_id: int, bundle: dict[str, Any] | None) -> dict[str, A
     if bundle["report"]["id"] != report_id:
         raise ValueError("Снимок относится к другому отчету.")
     validate_claim_counts(bundle.get("claims") or {})
+    validate_export_numbers(bundle)
     return bundle
 
 
