@@ -310,7 +310,10 @@ class ReportsTab(BaseTab):
         self.save_button.clicked.connect(self.save_manually)
         self.save_panel = action_panel("Сохранение выбранного отчета", self.save_button,
                                        primary=self.save_button)
-        right_l.insertWidget(1, self.save_panel)
+        # Keep the action beside the report selector, not above the inner
+        # report scroll area: adding a second header there clips the editor
+        # in a compact window.
+        context_card.add_widget(self.save_panel)
         splitter.addWidget(right)
         splitter.setSizes([300, 1000])
         self._connect_autosave_signals()
