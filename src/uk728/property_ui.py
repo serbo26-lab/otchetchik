@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
+from decimal import Decimal
+from math import isfinite
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -36,6 +39,11 @@ def _require_record_snapshot(conn, query, record_id, expected):
     return record
 
 
+def _require_delete_target(page, record_id, expected):
+    if page.current_id != record_id or page._loaded_record != expected:
+        raise EditorConflictError("Выбранная запись изменилась. Повторите удаление.")
+
+
 def _delete_reason(record, *, company):
     if record is None:
         return "Сначала выберите запись."
@@ -62,6 +70,14 @@ def _update_delete_action(page, record, *, company):
     page.delete_button.setToolTip(reason or page.delete_button.text())
     page.delete_hint.setText(reason if record is not None else "")
     page.delete_hint.setVisible(bool(reason and record is not None))
+
+
+def _open_signatory_list(self, **owner):
+    try:
+        SignatoryListDialog(parent=self, **owner).exec()
+        self.refresh_sign_summary()
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        QMessageBox.warning(self, "Не удалось открыть подписантов", str(exc))
 
 
 class CompaniesTab(BaseTab):
@@ -239,21 +255,14 @@ class CompaniesTab(BaseTab):
             return
         if self.save(refresh_after=False) is False:
             return
-        dialog = SignatoryListDialog(company_id=self.current_id, parent=self)
-        dialog.exec()
-        self.refresh_sign_summary()
+        _open_signatory_list(self, company_id=self.current_id)
 
     def add_company(self):
-        if self.current_id and self.save() is False:
+        if self.current_id and self.save(refresh_after=False) is False:
             return
-        cid = db.execute("INSERT INTO companies(name) VALUES(?)", ("Новая управляющая организация",))
-        self.current_id = cid
-        self.refresh()
-        for i in range(self.list.count()):
-            if self.list.item(i).data(Qt.UserRole) == cid:
-                self.list.setCurrentRow(i); break
-        self.name.setFocus()
-        self.name.selectAll()
+        self._create_and_select(
+            lambda: db.execute("INSERT INTO companies(name) VALUES(?)",
+                               ("Новая управляющая организация",)), self.name)
 
     def delete_company(self):
         record_id = self.current_id
@@ -282,12 +291,14 @@ class CompaniesTab(BaseTab):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         ) == QMessageBox.Yes:
             try:
-                with connect() as conn:
+                _require_delete_target(self, record_id, expected)
+                with closing(connect()) as conn, conn:
                     _require_record_snapshot(conn, COMPANY_RECORD_SQL, record_id, expected)
                 if make_backup("before_delete_company") is None:
                     raise RuntimeError("Не удалось создать резервную копию.")
-                with connect() as conn:
+                with closing(connect()) as conn, conn:
                     conn.execute(db.BEGIN_IMMEDIATE_SQL)
+                    _require_delete_target(self, record_id, expected)
                     _require_record_snapshot(conn, COMPANY_RECORD_SQL, record_id, expected)
                     deleted = conn.execute(
                         "DELETE FROM companies WHERE id=? AND assistant_source_id IS NULL "
@@ -305,7 +316,7 @@ class CompaniesTab(BaseTab):
             self._loaded_record = None
             self.update_form_state()
             self._remember_form_state()
-            self.refresh()
+            self._refresh_committed_form()
 
     def save(self, *_args, refresh_after: bool = True):
         if not self.current_id:
@@ -315,7 +326,7 @@ class CompaniesTab(BaseTab):
                 and self._form_snapshot == self._form_signature()):
             return True
         try:
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute(db.BEGIN_IMMEDIATE_SQL)
                 source = _require_record_snapshot(conn, COMPANY_RECORD_SQL, self.current_id, self._loaded_record)
                 if source and source["assistant_source_id"]:
@@ -339,7 +350,7 @@ class CompaniesTab(BaseTab):
         self._remember_form_state()
         self.msg("Организация сохранена")
         if refresh_after:
-            self.refresh()
+            self._refresh_committed_form()
 
 
 class HousesTab(BaseTab):
@@ -520,12 +531,13 @@ class HousesTab(BaseTab):
             )
             return
         if complete:
-            from decimal import Decimal
             amounts = [
                 Decimal(v.replace("\xa0", "").replace(" ", "").replace(",", "."))
                 for v in values
             ]
-            self.area.setText(format(sum(amounts), "f"))
+            # Normalizing zero avoids formatting a huge negative exponent.
+            total = sum(amount if amount else Decimal(0) for amount in amounts)
+            self.area.setText(format(total, "f") if isfinite(float(total)) else "Переполнение")
             self.area.setEnabled(False)
             self.area.setToolTip(
                 "Автоматически вычисляется как сумма площадей жилых "
@@ -561,14 +573,12 @@ class HousesTab(BaseTab):
         house = db.row(HOUSE_COMPANY_SQL, (self.current_id,))
         if not house or house["company_id"] is None:
             return
-        SignatoryListDialog(company_id=house["company_id"], parent=self).exec()
-        self.refresh_sign_summary()
+        _open_signatory_list(self, company_id=house["company_id"])
 
     def open_house_signatories(self):
         if not self.current_id or self.save(refresh_after=False) is False:
             return
-        SignatoryListDialog(house_id=self.current_id, parent=self).exec()
-        self.refresh_sign_summary()
+        _open_signatory_list(self, house_id=self.current_id)
 
     def update_form_state(self):
         has_record = self.current_id is not None
@@ -604,16 +614,30 @@ class HousesTab(BaseTab):
         if not has_record:
             self._clear_form()
 
+    def _restore_company_filter(self, previous):
+        blocked = self.company_filter.blockSignals(True)
+        try:
+            self.company_filter.setCurrentIndex(self.company_filter.findData(previous))
+        finally:
+            self.company_filter.blockSignals(blocked)
+
     def _on_company_filter_changed(self):
         previous = getattr(self, "_selected_company_filter_id", None)
         if not self._commit_form_before_load():
-            self.company_filter.blockSignals(True)
-            self.company_filter.setCurrentIndex(max(0, self.company_filter.findData(previous)))
-            self.company_filter.blockSignals(False)
+            self._restore_company_filter(previous)
+            return
+        previous_house = self.current_id
+        self.current_id = None
+        try:
+            self.refresh()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            self.current_id = previous_house
+            self._restore_company_filter(previous)
+            if hasattr(self, "add_button"):
+                self.add_button.setEnabled(previous is not None)
+            self._handle_save_error("Не удалось загрузить дома", exc)
             return
         self._selected_company_filter_id = self.company_filter.currentData()
-        self.current_id = None
-        self.refresh()
 
     def reload_companies(self):
         old_filter = self.company_filter.currentData()
@@ -661,9 +685,9 @@ class HousesTab(BaseTab):
         if not self._commit_form_before_load():
             return
         cid = self.company_filter.currentData()
+        records = db.rows("SELECT * FROM houses WHERE company_id=? ORDER BY address", (cid,)) if cid else []
         if hasattr(self, "add_button"):
             self.add_button.setEnabled(cid is not None)
-        records = db.rows("SELECT * FROM houses WHERE company_id=? ORDER BY address", (cid,)) if cid else []
         self._replace_record_list(records, self._house_list_item, auto_select=True)
 
     def _load_current(self):
@@ -706,20 +730,15 @@ class HousesTab(BaseTab):
         self._remember_form_state()
 
     def add_house(self):
-        if self.current_id and self.save() is False:
+        if self.current_id and self.save(refresh_after=False) is False:
             return
         cid = self.company_filter.currentData()
         if not cid:
             self.msg("Выберите управляющую организацию, затем нажмите «Добавить дом».")
             return
-        hid = db.execute("INSERT INTO houses(company_id, address) VALUES(?,?)", (cid, "Новый дом"))
-        self.current_id = hid
-        self.refresh()
-        for i in range(self.list.count()):
-            if self.list.item(i).data(Qt.UserRole) == hid:
-                self.list.setCurrentRow(i); break
-        self.address.setFocus()
-        self.address.selectAll()
+        self._create_and_select(
+            lambda: db.execute("INSERT INTO houses(company_id, address) VALUES(?,?)",
+                               (cid, "Новый дом")), self.address)
 
     def delete_house(self):
         record_id = self.current_id
@@ -744,12 +763,14 @@ class HousesTab(BaseTab):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         ) == QMessageBox.Yes:
             try:
-                with connect() as conn:
+                _require_delete_target(self, record_id, expected)
+                with closing(connect()) as conn, conn:
                     _require_record_snapshot(conn, HOUSE_RECORD_SQL, record_id, expected)
                 if make_backup("before_delete_house") is None:
                     raise RuntimeError("Не удалось создать резервную копию.")
-                with connect() as conn:
+                with closing(connect()) as conn, conn:
                     conn.execute(db.BEGIN_IMMEDIATE_SQL)
+                    _require_delete_target(self, record_id, expected)
                     _require_record_snapshot(conn, HOUSE_RECORD_SQL, record_id, expected)
                     deleted = conn.execute(
                         "DELETE FROM houses WHERE id=? AND assistant_source_id IS NULL "
@@ -766,7 +787,7 @@ class HousesTab(BaseTab):
             self._loaded_record = None
             self.update_form_state()
             self._remember_form_state()
-            self.refresh()
+            self._refresh_committed_form()
 
     def _source_house_note(self, record):
         note = (
@@ -835,6 +856,12 @@ class HousesTab(BaseTab):
                     edit.selectAll()
                 return None
             dates[key] = iso_date(raw)
+        if (dates["management_start"] and dates["management_end"]
+                and dates["management_end"] < dates["management_start"]):
+            QMessageBox.warning(self, "Проверьте срок",
+                                "Дата прекращения управления раньше даты начала управления.")
+            self.end.setFocus()
+            return None
         if (dates["agreement_valid_from"] and dates["agreement_valid_to"]
                 and dates["agreement_valid_to"] < dates["agreement_valid_from"]):
             QMessageBox.warning(
@@ -845,6 +872,25 @@ class HousesTab(BaseTab):
             self.agreement_valid_to.selectAll()
             return None
         return dates
+
+    def _house_area_values(self):
+        residential = (
+            to_float(self.residential_area.text())
+            if self.residential_area.text().strip() else None
+        )
+        non_residential = (
+            to_float(self.non_residential_area.text())
+            if self.non_residential_area.text().strip() else None
+        )
+        if residential is not None and non_residential is not None:
+            total = residential + non_residential
+        else:
+            total = to_float(self.area.text())
+        if not isfinite(total):
+            QMessageBox.warning(self, "Проверьте площади", "Сумма площадей превышает допустимый числовой диапазон.")
+            return None
+
+        return residential, non_residential, total
 
     def save(self, *_args, refresh_after: bool = True):
         if not self.current_id:
@@ -859,21 +905,13 @@ class HousesTab(BaseTab):
         if dates is None:
             return False
 
-        residential = (
-            to_float(self.residential_area.text())
-            if self.residential_area.text().strip() else None
-        )
-        non_residential = (
-            to_float(self.non_residential_area.text())
-            if self.non_residential_area.text().strip() else None
-        )
-        if residential is not None and non_residential is not None:
-            total = residential + non_residential
-        else:
-            total = to_float(self.area.text())
+        areas = self._house_area_values()
+        if areas is None:
+            return False
+        residential, non_residential, total = areas
 
         try:
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute(db.BEGIN_IMMEDIATE_SQL)
                 source = _require_record_snapshot(conn, HOUSE_RECORD_SQL, self.current_id, self._loaded_record)
                 if source and source["assistant_source_id"]:
@@ -923,4 +961,4 @@ class HousesTab(BaseTab):
         self._remember_form_state()
         self.msg("Дом сохранен")
         if refresh_after:
-            self.refresh()
+            self._refresh_committed_form()

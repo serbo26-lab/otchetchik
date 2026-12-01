@@ -7,9 +7,11 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+from PySide6.QtCore import Qt, QCoreApplication, QEvent
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QDialog
 
-from src.uk728 import db
+from src.uk728 import db, paths
 from src.uk728.app import MainWindow
 from src.uk728.reports_ui import AddFromReferenceDialog, CreateReportDialog
 from src.uk728.report_review import inspect_report, bundle_fingerprint
@@ -28,7 +30,7 @@ class ReportWorkflowTests(TestCase):
         self.addCleanup(self.filesystem.stop)
         db.init_db()
         self.window = MainWindow()
-        self.addCleanup(self.window.close)
+        self.addCleanup(self._dispose_window)
         self.company_id = db.execute("INSERT INTO companies(name) VALUES(?)", ("УК Для Отчетности",))
         self.house_id = db.execute(
             "INSERT INTO houses(company_id,address,total_area) VALUES(?,?,?)",
@@ -44,6 +46,94 @@ class ReportWorkflowTests(TestCase):
         self.page.year_filter.setValue(2025)
         self.page.refresh()
         self.assertEqual(self.page.current_id, self.report_id)
+
+    def _dispose_window(self):
+        self.window.timer.stop()
+        self.window.context_timer.stop()
+        self.window._layout_timer.stop()
+        self.window.reports_tab._autosave_timer.stop()
+        self.window.close()
+        self.window.reports_tab._autosave_timer.stop()
+        self.window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+
+    def test_real_autosave_timer_persists_last_edit(self):
+        self.page.notes.setPlainText("Учебное первое изменение")
+        self.page.notes.setPlainText("Учебное последнее изменение")
+        self.assertTrue(self.page._autosave_timer.isActive())
+        timeout = QSignalSpy(self.page._autosave_timer.timeout)
+        with patch.object(self.page, "msg", wraps=self.page.msg) as messages:
+            for _ in range(100):
+                if timeout.count():
+                    break
+                QTest.qWait(100)
+        self.assertGreater(timeout.count(), 0, "Actual Qt autosave timer did not fire")
+        self.assertFalse(self.page._dirty_report, str(messages.call_args_list))
+        saved = db.row("SELECT notes FROM reports WHERE id=?", (self.report_id,))
+        self.assertEqual(saved["notes"], "Учебное последнее изменение")
+
+    def test_autosave_timer_failure_preserves_edit_and_allows_retry(self):
+        self.page.claim_pret.setText("не число")
+        self.page._autosave_timer.stop()
+        self.page._autosave_current_report()
+        self.assertTrue(self.page._dirty_report)
+        self.assertEqual(self.page.claim_pret.text(), "не число")
+        self.assertEqual(db.row("SELECT pretensions_count FROM report_claims WHERE report_id=?",
+                                (self.report_id,))[0], 0)
+        self.page.claim_pret.setText("3")
+        self.page.flush_autosave()
+        self.assertFalse(self.page._dirty_report)
+        self.assertEqual(db.row("SELECT pretensions_count FROM report_claims WHERE report_id=?",
+                                (self.report_id,))[0], 3)
+
+    def test_switch_to_other_report_restores_selection_when_save_fails(self):
+        other = db.create_report(self.company_id, self.house_id, 2025,
+                                 "2025-02-01", "2025-06-30")
+        self.page.refresh()
+        self.page.claim_pret.setText("не число")
+        target = next(i for i in range(self.page.list.count())
+                      if self.page.list.item(i).data(Qt.UserRole) == other)
+        self.page.list.setCurrentRow(target)
+        self.assertEqual(self.page.current_id, self.report_id)
+        self.assertEqual(self.page.list.currentItem().data(Qt.UserRole), self.report_id)
+        self.assertEqual(self.page.claim_pret.text(), "не число")
+        self.assertTrue(self.page._dirty_report)
+        self.page.claim_pret.setText("2")
+        self.page.list.setCurrentRow(target)
+        self.assertEqual(self.page.current_id, other)
+        self.assertEqual(db.row("SELECT pretensions_count FROM report_claims WHERE report_id=?",
+                                (self.report_id,))[0], 2)
+
+    def test_management_total_overflow_preserves_manual_total(self):
+        self.page.management_cost.setText("42")
+        for name in ("Учебная строка А", "Учебная строка Б"):
+            self.page.add_management_row({"name": name, "cost": 1e308})
+        self.page.recalc_management_total()
+        self.assertEqual(self.page.management_cost.text(), "42")
+        for row, value in enumerate(("10", "20")):
+            self.page.management_table.set_value(row, 6, value)
+        self.page.recalc_management_total()
+        self.assertEqual(self.page.management_cost.text(), "30")
+        self.page.flush_autosave()
+
+    def test_calculated_cost_overflow_rolls_back_all_report_edits(self):
+        self.page.notes.setPlainText("Учебное изменение")
+        self.page.add_content_row({"name": "Учебная работа", "unit_price": 1e308,
+                                   "plan_qty": 2, "actual_qty": 0})
+        self.page.content_table.set_value(0, 6, "")
+        self.page._autosave_timer.stop()
+        before = paths._logical_digest(paths.db_path())
+        with self.assertRaisesRegex(ValueError, "переполнение"):
+            self.page.flush_autosave()
+        self.assertEqual(paths._logical_digest(paths.db_path()), before)
+        self.assertTrue(self.page._dirty_report)
+        self.assertEqual(self.page.notes.toPlainText(), "Учебное изменение")
+        self.page.content_table.set_value(0, 4, "10")
+        self.page.flush_autosave()
+        bundle = db.load_report_bundle(self.report_id)
+        self.assertEqual(bundle["content"][0]["plan_cost"], 20)
+        self.assertEqual(bundle["report"]["notes"], "Учебное изменение")
 
     def test_report_context_and_six_stages(self):
         self.assertEqual(self.page.report_tabs.count(), 6)
@@ -291,6 +381,35 @@ class ReportWorkflowTests(TestCase):
         self.assertEqual(len(saved["content"]), 1)
         self.assertEqual(int(self.page.content_table.value(0, 0)), saved["content"][0]["id"])
 
+    def test_finance_payer_identity_cannot_be_cleared_renamed_or_removed(self):
+        page = self.page
+        table = page.finance_table
+        table.set_value(1, 3, "875")
+        page.flush_autosave()
+        before = db.load_report_bundle(self.report_id)
+        original = [table.value(1, col) for col in range(table.columnCount())]
+        page.notes.setPlainText("Synthetic pending change")
+        try:
+            for invalid in ("", "Synthetic replacement"):
+                with self.subTest(payer=invalid):
+                    table.set_value(1, 1, invalid)
+                    with self.assertRaisesRegex(ValueError, "плательщик"):
+                        page.flush_autosave()
+                    self.assertEqual(db.load_report_bundle(self.report_id), before)
+            table.removeRow(1)
+            with self.assertRaisesRegex(ValueError, "состав плательщиков"):
+                page.flush_autosave()
+            self.assertEqual(db.load_report_bundle(self.report_id), before)
+        finally:
+            if table.rowCount() == 1:
+                table.insertRow(1)
+            for col, value in enumerate(original):
+                table.set_value(1, col, value)
+            page.flush_autosave()
+        saved = db.load_report_bundle(self.report_id)
+        self.assertEqual(saved["financials"], before["financials"])
+        self.assertEqual(saved["report"]["notes"], "Synthetic pending change")
+
     def test_creation_period_validation_and_full_year_reset(self):
         dialog = CreateReportDialog(2025)
         self.addCleanup(dialog.close)
@@ -422,6 +541,34 @@ class ReportWorkflowTests(TestCase):
         self.assertEqual(self.page.content_table.rowCount(), 1)
         self.page.flush_autosave()
         self.assertEqual(len(db.load_report_bundle(self.report_id)["content"]), 1)
+
+    def test_template_overflow_does_not_partially_modify_report(self):
+        tid = db.execute("INSERT INTO templates(name,category) VALUES(?,?)",
+                         ("Synthetic template", "Содержание"))
+        for name, price, quantity, position in (
+                ("Synthetic valid", 10, 2, 1), ("Synthetic invalid", 1e308, 2, 2)):
+            db.execute(
+                "INSERT INTO template_items(template_id,name,unit,unit_price,plan_qty,position) "
+                "VALUES(?,?,?,?,?,?)", (tid, name, "шт.", price, quantity, position))
+        self.page.reload_template_combo()
+        combo = self.page.content_template_combo
+        combo.setCurrentIndex(combo.findData(tid))
+        before = paths._logical_digest(paths.db_path())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+             patch.object(QMessageBox, "warning") as warning:
+            self.page.apply_template("Содержание", combo)
+        warning.assert_called_once()
+        self.assertEqual(self.page.content_table.rowCount(), 0)
+        self.assertEqual(paths._logical_digest(paths.db_path()), before)
+        self.assertFalse(self.page._dirty_report)
+        db.execute("UPDATE template_items SET unit_price=20 WHERE template_id=? AND position=2",
+                   (tid,))
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            self.page.apply_template("Содержание", combo)
+        self.assertEqual(self.page.content_table.rowCount(), 2)
+        self.page.flush_autosave()
+        self.assertEqual([r["plan_cost"] for r in db.load_report_bundle(self.report_id)["content"]],
+                         [20, 40])
 
     def test_select_and_remove_report_rows_with_confirmation(self):
         self.page.add_content_row({

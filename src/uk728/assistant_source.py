@@ -16,12 +16,13 @@ from decimal import Decimal, InvalidOperation
 import base64
 import hashlib
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import sqlite3
 
 from . import db, signing_store
-from .paths import db_path, make_backup
+from .paths import db_path, make_backup, same_database_file
 from .utils import iso_date, parse_date
 
 _CONFIG_KEY = "assistant_database_path"
@@ -111,7 +112,8 @@ def _decimal(value: object, *, house_id: str) -> float | None:
         raise AssistantSourceError(
             f"В базе Ассистента у дома {house_id} некорректная площадь: {value!r}."
         ) from None
-    if not number.is_finite() or number < 0:
+    if (not number.is_finite() or number < 0 or not isfinite(float(number))
+            or (number and not float(number))):
         raise AssistantSourceError(
             f"В базе Ассистента у дома {house_id} некорректная площадь: {value!r}."
         )
@@ -124,7 +126,7 @@ def _source_date(value: object, *, house_id: str, field: str) -> str:
     Assistant can store exact dates as DD.MM.YYYY or YYYY-MM-DD. Preserve
     blanks, and reject invalid input rather than silently erasing dates.
     """
-    raw = str(value or "").strip()
+    raw = str(value if value is not None else "").strip()
     if not raw:
         return ""
     if parse_date(raw) is None:
@@ -141,6 +143,8 @@ def _validate_organization_ids(organizations):
         key = str(org["id"] or "").strip()
         if not key or key in org_ids:
             raise AssistantSourceError("В базе Ассистента обнаружен повторный или пустой ID УО.")
+        if key != str(org["id"]):
+            raise AssistantSourceError("В базе Ассистента обнаружен некорректный ID УО.")
         org_ids.add(key)
     return org_ids
 
@@ -161,6 +165,8 @@ def _house_areas(house, key):
         area = a
     else:
         area = None
+    if area is not None and not isfinite(area):
+        raise AssistantSourceError(f"В базе Ассистента у дома {key} сумма площадей превышает допустимый диапазон.")
     return a, b, area
 
 
@@ -171,7 +177,8 @@ def _normalize_houses(house_rows, org_ids):
     for house in house_rows:
         key = str(house["id"] or "").strip()
         owner = str(house["organization_id"] or "").strip()
-        if not key or key in house_ids or owner not in org_ids:
+        if (not key or key in house_ids or owner not in org_ids
+                or key != str(house["id"]) or owner != str(house["organization_id"])):
             raise AssistantSourceError(
                 "У дома в базе Ассистента отсутствует корректный ID или связь с УО."
             )
@@ -215,7 +222,7 @@ def _normalize_person_data(person, key):
         value = json.loads(person["data_json"])
     except (TypeError, ValueError) as exc:
         raise AssistantSourceError(f"Ошибочные реквизиты подписанта {key}: {exc}") from exc
-    if not isinstance(value, dict) or not str(value.get("full_name") or "").strip():
+    if not isinstance(value, dict) or not isinstance(value.get("full_name"), str) or not value["full_name"].strip():
         raise AssistantSourceError(f"Подписант {key} не содержит ФИО.")
     return {field: str(value.get(field) or "").strip() for field in PERSON_FIELDS}
 
@@ -257,18 +264,33 @@ def _source_image(row, kind):
             "name": name, "settings": json.loads(normalized)}
 
 
+def _source_flag(value):
+    if value is None or value == "":
+        return False
+    if value in (0, "0"):
+        return False
+    if value in (1, "1"):
+        return True
+    raise AssistantSourceError("Некорректный флаг настроек подписания в Ассистенте.")
+
+
 def _read_signing_options(conn):
     columns = {row[1] for row in conn.execute("PRAGMA table_info(act_organization_options)")}
     if not columns:
         return ()
     _required_columns(conn, "act_organization_options", {"organization_id"})
     rows = []
+    seen = set()
     for row in conn.execute("SELECT * FROM act_organization_options ORDER BY organization_id"):
         value = dict(row)
-        rows.append({"organization_id": str(value["organization_id"]),
+        owner = str(value["organization_id"] or "")
+        if not owner or owner in seen:
+            raise AssistantSourceError("Повторный или пустой ID УО в настройках подписания.")
+        seen.add(owner)
+        rows.append({"organization_id": owner,
                      "stamp": _source_image(value, "stamp"),
-                     "insert_images": bool(value.get("insert_images")),
-                     "customer_signature_placeholder": bool(value.get("customer_signature_placeholder"))})
+                     "insert_images": _source_flag(value.get("insert_images")),
+                     "customer_signature_placeholder": _source_flag(value.get("customer_signature_placeholder"))})
     return tuple(rows)
 
 
@@ -277,7 +299,7 @@ def read_source(source: Path | str) -> AssistantSnapshot:
     path = Path(source).expanduser().absolute()
     if not path.is_file():
         raise AssistantSourceError(f"База Ассистента не найдена: {path}")
-    if path.resolve() == db_path().resolve():
+    if same_database_file(path, db_path()):
         raise AssistantSourceError(
             "Выбрана собственная база Отчётчика. Нужен файл data.db Ассистента."
         )
@@ -297,12 +319,12 @@ def read_source(source: Path | str) -> AssistantSnapshot:
                               {"id", "organization_id", "address"})
             organizations = tuple(
                 dict(row) for row in conn.execute(
-                    "SELECT * FROM management_organizations ORDER BY name COLLATE NOCASE"
+                    "SELECT * FROM management_organizations ORDER BY name COLLATE NOCASE,id"
                 )
             )
             house_rows = tuple(
                 dict(row) for row in conn.execute(
-                    "SELECT * FROM houses ORDER BY address COLLATE NOCASE"
+                    "SELECT * FROM houses ORDER BY address COLLATE NOCASE,id"
                 )
             )
             has_people = conn.execute(
@@ -381,7 +403,27 @@ def _sync_organizations(conn, organizations):
     return mapping, new_companies
 
 
-def _house_needs_update(house, existing, owner):
+def _effective_house_total(house, existing):
+    if house["total_area"] is not None:
+        return house["total_area"]
+    key = house["id"]
+    residential = house["residential_area"]
+    if residential is None:
+        residential = existing["residential_area"]
+    non_residential = house["non_residential_area"]
+    if non_residential is None:
+        non_residential = existing["non_residential_area"]
+    a = _decimal(residential, house_id=key)
+    b = _decimal(non_residential, house_id=key)
+    if a is None or b is None:
+        return existing["total_area"]
+    total = a + b
+    if not isfinite(total):
+        raise AssistantSourceError(f"У дома {key} сумма площадей превышает допустимый диапазон.")
+    return total
+
+
+def _house_needs_update(house, existing, owner, total):
     fields = {
         "company_id": owner,
         "address": house["address"],
@@ -398,19 +440,13 @@ def _house_needs_update(house, existing, owner):
         incoming = house[field]
         fields[missing_flag] = int(incoming is None)
         fields[field] = existing[field] if incoming is None else incoming
-    if house["total_area"] is None:
-        residential = fields["residential_area"]
-        non_residential = fields["non_residential_area"]
-        if residential is not None and non_residential is not None:
-            # Leave unusual legacy values to SQLite's existing arithmetic.
-            if not isinstance(residential, (int, float)) or not isinstance(non_residential, (int, float)):
-                return True
-            fields["total_area"] = residential + non_residential
+    fields["total_area"] = total
     return any(existing[key] != value for key, value in fields.items())
 
 
 def _update_linked_house(conn, house, existing, owner):
-    if not _house_needs_update(house, existing, owner):
+    total = _effective_house_total(house, existing)
+    if not _house_needs_update(house, existing, owner, total):
         return
     hid = int(existing["id"])
     if existing["company_id"] != owner:
@@ -437,22 +473,12 @@ def _update_linked_house(conn, house, existing, owner):
             house["non_residential_area"],
             int(house["residential_area"] is None),
             int(house["non_residential_area"] is None),
-            house["total_area"], int(house["total_area"] is None),
+            total, int(house["total_area"] is None),
             house["management_start"], house["management_end"],
             house["management_agreement_number"],
             house["management_agreement_date"], hid,
         ),
     )
-    # When the source has no usable total, a complete locally
-    # supplied breakdown can still determine the report area.
-    # Never replace an available source charge_area with it.
-    if house["total_area"] is None:
-        conn.execute(
-            "UPDATE houses SET total_area=residential_area+non_residential_area "
-            "WHERE id=? AND residential_area IS NOT NULL "
-            "AND non_residential_area IS NOT NULL",
-            (hid,),
-        )
 
 
 def _sync_houses(conn, houses, mapping):

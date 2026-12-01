@@ -12,34 +12,44 @@ SIGNATURE_HEIGHT_MM = 26
 SIGNATURE_LINE_MM = 8
 
 
+def _normalize_crop(crop):
+    try:
+        if not isinstance(crop, (tuple, list)):
+            raise ValueError
+        left, top, right, bottom = map(float, crop)
+        if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
+            raise ValueError
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("Выберите область изображения заново.") from exc
+    return [left, top, right, bottom]
+
+
 def normalize_image_settings(settings=None, *, kind):
     if kind not in {"signature", "stamp"}:
         raise ValueError("Неизвестный вид изображения.")
-    settings = settings or {}
+    if settings is None:
+        settings = {}
     if not isinstance(settings, dict):
         raise ValueError("Не удалось прочитать настройки изображения.")
 
     def number(key, default, lower, upper):
         try:
             value = float(settings.get(key, default))
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, OverflowError) as exc:
             raise ValueError("Проверьте размер изображения.") from exc
         if not math.isfinite(value) or not lower <= value <= upper:
             raise ValueError("Размер или смещение изображения вне допустимых границ.")
         return value
 
-    crop = settings.get("crop", [0, 0, 1, 1])
-    try:
-        left, top, right, bottom = map(float, crop)
-        if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
-            raise ValueError
-    except (ValueError, TypeError) as exc:
-        raise ValueError("Выберите область изображения заново.") from exc
+    crop = _normalize_crop(settings.get("crop", [0, 0, 1, 1]))
     rotation = settings.get("rotation", 0)
-    if rotation not in (0, 90, 180, 270):
+    if type(rotation) is not int or rotation not in (0, 90, 180, 270):
         raise ValueError("Поворот должен быть кратен 90°.")
-    result = {"crop": [left, top, right, bottom], "rotation": rotation,
-              "remove_background": bool(settings.get("remove_background", True))}
+    remove = settings.get("remove_background", True)
+    if type(remove) not in (bool, int) or remove not in (0, 1):
+        raise ValueError("Некорректная настройка удаления фона.")
+    result = {"crop": crop, "rotation": rotation,
+              "remove_background": bool(remove)}
     if kind == "stamp":
         result["size_mm"] = number("size_mm", 40, 10, 50)
     else:
@@ -50,6 +60,8 @@ def normalize_image_settings(settings=None, *, kind):
 
 
 def decode_act_image(content):
+    if not isinstance(content, (bytes, bytearray)):
+        raise ValueError("Выберите изображение PNG или JPEG.")
     if len(content) > 5 * 1024 * 1024:
         raise ValueError("Изображение должно занимать не больше 5 МБ.")
     if not (content.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"))):

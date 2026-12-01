@@ -211,6 +211,30 @@ class SharedEditorBehaviorTests(unittest.TestCase):
         self.assertEqual(table.value(0, 0), "Original")
 
 
+    def test_paste_preserves_item_metadata_and_readonly_flags(self):
+        table = ui_editors.CopyPasteTable(1, 3)
+        self.addCleanup(table.close)
+        for col, value in enumerate(("Original", "Read only", "Original last")):
+            table.set_value(0, col, value)
+        editable = table.item(0, 0)
+        editable.setData(Qt.UserRole, {"source": "synthetic", "id": 42})
+        editable.setTextAlignment(Qt.AlignRight)
+        protected = table.item(0, 1)
+        protected.setFlags(protected.flags() & ~Qt.ItemIsEditable)
+        original_flags = protected.flags()
+        table.setCurrentCell(0, 0)
+        clipboard = QGuiApplication.clipboard()
+        self.addCleanup(clipboard.clear)
+        clipboard.setText("Updated\tAttempted overwrite\tUpdated last")
+        table.paste_selection()
+        self.assertIs(table.item(0, 0), editable)
+        self.assertEqual(editable.text(), "Updated")
+        self.assertEqual(editable.data(Qt.UserRole), {"source": "synthetic", "id": 42})
+        self.assertEqual(editable.textAlignment(), int(Qt.AlignRight))
+        self.assertEqual(protected.text(), "Read only")
+        self.assertEqual(protected.flags(), original_flags)
+        self.assertEqual(table.value(0, 2), "Updated last")
+
 
 class SharedInteractionTests(unittest.TestCase):
     @classmethod

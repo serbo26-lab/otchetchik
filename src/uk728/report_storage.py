@@ -1,7 +1,9 @@
 """Preserve report-row identities and provenance without database migration."""
 from __future__ import annotations
 
-from math import isnan
+from math import isfinite
+
+from .utils import record_id
 
 COLUMNS = {
     "report_content_items": ("work_item_id", "name", "unit", "unit_price", "plan_qty", "plan_cost", "actual_qty", "actual_cost", "position"),
@@ -12,16 +14,19 @@ COLUMNS = {
 def _same_field(a, b):
     if isinstance(a, (int, float)):
         try:
-            difference = abs(float(a or 0) - float(b or 0))
-            # Preserve the original comparison for unordered float values.
-            return isnan(difference) or difference <= 0.000001
-        except (TypeError, ValueError):
+            left, right = float(a or 0), float(b or 0)
+            # Both values already use SQLite REAL precision. An absolute
+            # tolerance here silently discards valid user edits.
+            return isfinite(left) and isfinite(right) and left == right
+        except (TypeError, ValueError, OverflowError):
             return False
     return (a if a is not None else "") == (b if b is not None else "")
 
 
 def same_business_data(old, fields, keys):
-    return all(_same_field(old[key], fields[key]) for key in keys if key != "position")
+    return all((old[key] == fields[key] if key == "work_item_id"
+                else _same_field(old[key], fields[key]))
+               for key in keys if key != "position")
 
 
 def _validate_row_names(table, rows):
@@ -52,11 +57,30 @@ def _validate_row_names(table, rows):
             )
 
 
+NUMERIC_FIELDS = frozenset(("unit_price", "plan_qty", "plan_cost",
+                            "actual_qty", "actual_cost", "qty", "cost"))
+
+
+def _validate_row_numbers(keys, rows):
+    for index, payload in enumerate(rows, 1):
+        for key in NUMERIC_FIELDS.intersection(keys):
+            try:
+                valid = isfinite(float(payload.get(key) or 0))
+            except (TypeError, ValueError, OverflowError):
+                valid = False
+            if not valid:
+                raise ValueError(f"Строка {index}: некорректное число или переполнение расчета. Отчет не сохранен.")
+
+
 def _validate_row_ids(rows, existing):
     """Reject stale or repeated persisted IDs before modifying any section rows."""
     seen = set()
     for payload in rows:
-        row_id = int(payload.get("id") or 0)
+        try:
+            row_id = record_id(payload.get("id"), allow_empty=True)
+            record_id(payload.get("work_item_id"), allow_empty=True)
+        except ValueError as exc:
+            raise ValueError("Некорректный идентификатор строки или работы. Отчет не сохранен.") from exc
         if not row_id:
             continue
         if row_id not in existing or row_id in seen:
@@ -96,14 +120,16 @@ def sync_report_rows(conn, table, report_id, rows):
     rows = list(rows)
     _validate_row_names(table, rows)
     _validate_row_ids(rows, existing)
+    _validate_row_numbers(keys, rows)
 
     kept, inserted = set(), []
     for row_index, payload in enumerate(rows):
         if not str(payload.get("name") or "").strip():
             continue
         values = {key: payload.get(key) for key in keys}
+        values["work_item_id"] = record_id(values["work_item_id"], allow_empty=True) or None
         values["position"] = row_index + 1
-        row_id = int(payload.get("id") or 0)
+        row_id = record_id(payload.get("id"), allow_empty=True)
         if row_id:
             _update_existing_row(conn, table, report_id, keys, existing, row_id, values)
             kept.add(row_id)

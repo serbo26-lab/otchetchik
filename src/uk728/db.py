@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from math import isfinite
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -26,14 +27,18 @@ MANAGEMENT_WORK_NAME = "Услуги управления МКД"
 
 def connect(path: Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(path or db_path(), timeout=30.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 30000")
     try:
-        conn.execute("PRAGMA journal_mode = WAL")
-    except sqlite3.OperationalError:
-        pass
-    return conn
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 30000")
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.OperationalError:
+            pass
+        return conn
+    except Exception:
+        conn.close()
+        raise
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -71,6 +76,18 @@ def read_schema_version(conn: sqlite3.Connection) -> int | None:
     return version
 
 
+def _execute_schema(conn: sqlite3.Connection, script: str) -> None:
+    """Execute static schema statements without executescript's implicit commit."""
+    statement = ""
+    for line in script.splitlines():
+        statement += line + "\n"
+        if sqlite3.complete_statement(statement):
+            conn.execute(statement)
+            statement = ""
+    if statement.strip():
+        raise ValueError("Незавершенная SQL-команда миграции.")
+
+
 def init_db() -> None:
     path = db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,7 +102,9 @@ def init_db() -> None:
             if make_backup(f"before_schema_v{SCHEMA_VERSION}") is None:
                 raise RuntimeError("Не удалось создать копию перед обновлением структуры базы.")
     with closing(connect(path)) as conn, conn:
-        conn.executescript(
+        conn.execute(BEGIN_IMMEDIATE_SQL)
+        read_schema_version(conn)
+        _execute_schema(conn,
             """
             CREATE TABLE IF NOT EXISTS app_meta (
                 key TEXT PRIMARY KEY,
@@ -277,7 +296,7 @@ def init_db() -> None:
             _ensure_column(conn, "houses", column, declaration)
         # Signatories belong either to a UO or a house, never both. Imported
         # people have stable source UUIDs; manually entered people have NULL.
-        conn.executescript("""
+        _execute_schema(conn, """
             CREATE TABLE IF NOT EXISTS signatories (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 company_id INTEGER REFERENCES companies(id) ON DELETE CASCADE,
@@ -318,6 +337,18 @@ def init_db() -> None:
             "ON houses(assistant_source_id) "
             "WHERE assistant_source_id IS NOT NULL"
         )
+        # Additive indexes only; no column or stored-value migration. These
+        # prevent full-table scans for each report in a bulk operation.
+        _execute_schema(conn, """
+            CREATE INDEX IF NOT EXISTS ix_houses_company ON houses(company_id, address);
+            CREATE INDEX IF NOT EXISTS ix_reports_company ON reports(company_id);
+            CREATE INDEX IF NOT EXISTS ix_reports_predecessor ON reports(house_id, year, period_end);
+            CREATE INDEX IF NOT EXISTS ix_work_categories_parent ON work_categories(parent_id, is_active, name);
+            CREATE INDEX IF NOT EXISTS ix_template_items_owner ON template_items(template_id, position, id);
+            CREATE INDEX IF NOT EXISTS ix_content_owner ON report_content_items(report_id, position, id);
+            CREATE INDEX IF NOT EXISTS ix_repair_owner ON report_repair_items(report_id, position, id);
+            CREATE INDEX IF NOT EXISTS ix_management_owner ON report_management_items(report_id, position, id);
+        """)
         for table in ("work_categories", "work_items", "template_items", "report_content_items", "report_management_items"):
             cols = _table_columns(conn, table)
             if "unit" in cols:
@@ -420,17 +451,27 @@ def execute(query: str, params: tuple[Any, ...] = ()) -> int:
         return int(cur.lastrowid or 0)
 
 
+def _opening_balance(value):
+    try:
+        amount = float(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Некорректный остаток предыдущего отчета. Проверьте исходные финансовые данные.") from None
+    if not isfinite(amount):
+        raise ValueError("Некорректный остаток предыдущего отчета. Проверьте исходные финансовые данные.")
+    return amount
+
+
 def _previous_balances(conn, previous):
-    repair_start = float(previous["repair_end_balance"]) if previous else 0.0
+    repair_start = _opening_balance(previous["repair_end_balance"]) if previous else 0.0
     owners_debt_start = 0.0
     tenants_debt_start = 0.0
     if previous:
         prev_fin = conn.execute("SELECT * FROM report_financials WHERE report_id=?", (previous["id"],)).fetchall()
         for fin in prev_fin:
             if fin["payer_type"] == "Собственники":
-                owners_debt_start = float(fin["debt_end"] or 0)
+                owners_debt_start = _opening_balance(fin["debt_end"])
             if fin["payer_type"] == "Наниматели":
-                tenants_debt_start = float(fin["debt_end"] or 0)
+                tenants_debt_start = _opening_balance(fin["debt_end"])
     return repair_start, owners_debt_start, tenants_debt_start
 
 
@@ -488,6 +529,7 @@ def create_report_in_conn(conn: sqlite3.Connection, company_id: int, house_id: i
 
 def create_report(company_id: int, house_id: int, year: int, period_start: str | None = None, period_end: str | None = None, show_period_note: bool = False) -> int:
     with closing(connect()) as conn, conn:
+        conn.execute(BEGIN_IMMEDIATE_SQL)
         rid = create_report_in_conn(conn, company_id, house_id, year, period_start, period_end, show_period_note)
         conn.commit()
         return rid
@@ -516,6 +558,17 @@ def read_report_editor_snapshot(conn, report_id: int) -> dict[str, Any]:
     }
 
 
+def decode_signing_snapshot(raw):
+    """Preserve malformed saved data for conflict detection and explicit repair."""
+    try:
+        snapshot = json.loads(raw)
+    except (ValueError, TypeError):
+        return {"invalid_snapshot": raw}
+    if snapshot is None:
+        return {"invalid_snapshot": raw}
+    return snapshot
+
+
 def load_report_bundle(report_id: int) -> dict[str, Any]:
     """Read all report sections from one SQLite snapshot."""
     with closing(connect()) as conn:
@@ -536,7 +589,7 @@ def load_report_bundle(report_id: int) -> dict[str, Any]:
         ).fetchone()
         signing = conn.execute("SELECT snapshot_json FROM report_signing WHERE report_id=?", (report_id,)).fetchone()
         if signing:
-            snapshot["signing"] = json.loads(signing[0])
+            snapshot["signing"] = decode_signing_snapshot(signing[0])
         return {
             **snapshot,
             "company": dict(company) if company else {},

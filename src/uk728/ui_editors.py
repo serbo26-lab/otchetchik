@@ -5,6 +5,7 @@ original behavior. The public names remain available through app.py.
 """
 from __future__ import annotations
 
+import sqlite3
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -117,6 +118,8 @@ def numeric_error(value: Any, label: str, *, whole: bool = False) -> str | None:
         return f"«{label}»: укажите число, например 1200 или 1 200,50."
     if not amount.is_finite() or not float("-inf") < float(amount) < float("inf"):
         return f"«{label}»: некорректное числовое значение."
+    if amount and not float(amount):
+        return f"«{label}»: слишком малое числовое значение."
     if whole and amount > Decimal(2**53 - 1):
         return f"«{label}»: слишком большое количество."
     if whole and (amount < 0 or amount != amount.to_integral_value()):
@@ -170,7 +173,7 @@ class ClickComboBox(QComboBox):
     def mousePressEvent(self, event):
         super().mousePressEvent(event)
         if event.button() == Qt.LeftButton and self.isEnabled() and not self.view().isVisible():
-            QTimer.singleShot(0, self.showPopup)
+            QTimer.singleShot(0, self, self.showPopup)
 
     def wheelEvent(self, event):
         # An opened list handles its own scrolling. A collapsed field must
@@ -181,7 +184,7 @@ class ClickComboBox(QComboBox):
     def eventFilter(self, obj, event):
         if (event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton
                 and obj is self.lineEdit() and self.isEnabled()):
-            QTimer.singleShot(0, self.showPopup)
+            QTimer.singleShot(0, self, self.showPopup)
         return super().eventFilter(obj, event)
 
 
@@ -205,7 +208,7 @@ class EditableComboDelegate(QStyledItemDelegate):
         combo.setEditable(True)
         combo.addItems(list(self.values_func()))
         combo.setInsertPolicy(QComboBox.InsertAtTop)
-        QTimer.singleShot(0, combo.showPopup)
+        QTimer.singleShot(0, combo, combo.showPopup)
         return combo
 
     def setEditorData(self, editor, index):
@@ -260,7 +263,7 @@ class CopyPasteTable(QTableWidget):
                 and idx.isValid() and idx.flags() & Qt.ItemIsEditable
                 and isinstance(self.itemDelegateForColumn(idx.column()), EditableComboDelegate)):
             self.setCurrentCell(idx.row(), idx.column())
-            QTimer.singleShot(0, lambda ix=idx: self.edit(ix))
+            QTimer.singleShot(0, self, lambda ix=idx: self.edit(ix))
 
     def keyPressEvent(self, event):
         if event.matches(QKeySequence.Copy):
@@ -310,6 +313,14 @@ class CopyPasteTable(QTableWidget):
         rows, columns = self._visible_copy_rectangle(ranges)
         if not rows or not columns:
             return
+        if len(rows) * len(columns) > 1 and any(
+            any(char in self.item(row, col).text() for char in ("\t", "\n", "\r"))
+            for row in rows for col in columns if self.item(row, col) is not None
+        ):
+            QMessageBox.warning(self, "Копирование таблицы",
+                                "Выбранные ячейки содержат табуляцию или переносы строк. "
+                                "Скопируйте их по отдельности. Буфер обмена не изменен.")
+            return
         lines = [self._copy_row(row, columns) for row in rows]
         QGuiApplication.clipboard().setText("\n".join(lines))
 
@@ -344,6 +355,8 @@ class CopyPasteTable(QTableWidget):
         return "\t".join(values)
 
     def paste_selection(self):
+        if not self.isEnabled():
+            return
         text = QGuiApplication.clipboard().text()
         if not text:
             return
@@ -377,7 +390,11 @@ class CopyPasteTable(QTableWidget):
             self._paste_warning("Недостаточно строк. В этой таблице нельзя добавлять строки вставкой.")
             return False
         for row in range(original, end):
-            if not self._prepare_paste_row(row):
+            try:
+                prepared = self._prepare_paste_row(row)
+            except (ValueError, OSError, RuntimeError, sqlite3.Error):
+                prepared = False
+            if not prepared:
                 while self.rowCount() > original:
                     self.removeRow(self.rowCount() - 1)
                 self._paste_warning("Не удалось подготовить все необходимые строки.")
@@ -416,7 +433,12 @@ class CopyPasteTable(QTableWidget):
                 break
             if self.isColumnHidden(col) or col in self.protected_columns:
                 continue
-            self.setItem(row, col, QTableWidgetItem(value))
+            item = self.item(row, col)
+            if item is None:
+                self.setItem(row, col, QTableWidgetItem(value))
+            elif item.flags() & Qt.ItemIsEditable:
+                # Preserve identity, custom metadata, flags and cell formatting.
+                item.setText(value)
 
     def focus_cell(self, row, column):
         self.setCurrentCell(row, column)
@@ -451,15 +473,28 @@ class CopyPasteTable(QTableWidget):
         if event.type() == QEvent.EnabledChange:
             self.refresh_delete_action()
 
+    def selected_row_snapshot(self):
+        """Capture the exact selected rows before a modal confirmation."""
+        return tuple(
+            (row, tuple((id(item), item.text()) if item is not None else None
+                        for item in (self.item(row, col) for col in range(self.columnCount()))))
+            for row in self.selected_visible_rows()
+        )
+
     def delete_selected_rows(self, confirmed: bool = False):
         rows = self.selected_visible_rows()
-        if not rows:
+        if not rows or not self.allow_context_delete or not self.isEnabled():
             return False
+        before = self.selected_row_snapshot()
         if not confirmed and QMessageBox.question(
             self, DELETE_ROWS_TITLE,
             f"Удалить выбранные строки ({len(rows)})? Изменения будут сохранены при следующем сохранении формы.",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         ) != QMessageBox.Yes:
+            return False
+        if self.selected_row_snapshot() != before:
+            QMessageBox.warning(self, DELETE_ROWS_TITLE,
+                                "Выбранные строки изменились. Повторите удаление.")
             return False
         for row in rows:
             self.removeRow(row)
@@ -484,8 +519,6 @@ class BaseTab(QWidget):
     def _form_signature(self):
         """Non-invasive snapshot of a form; used to detect edits before changing records."""
         widgets = list(getattr(self, "form_widgets", []))
-        if self.__class__.__name__ == "TemplatesTab":
-            widgets.append(self.table)
         snapshot = []
         for widget in widgets:
             if isinstance(widget, QLineEdit):
@@ -538,18 +571,54 @@ class BaseTab(QWidget):
         self.current_id = selected_id
         return True
 
+    def _create_and_select(self, insert, focus_widget):
+        """Keep a previously saved editor intact on failed insertion.
+        
+        After a committed insertion a failed read must never bind an old
+        form to the newly allocated ID.
+        """
+        try:
+            ident = insert()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            return self._handle_save_error("Не удалось создать запись", exc)
+        self.current_id = ident
+        try:
+            self.refresh()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            self.current_id = None
+            self._clear_record_selection()
+            self.update_form_state()
+            self._remember_form_state()
+            self.msg(f"Запись создана, но список не обновлен: {exc}. Обновите список.")
+            return False
+        if self.current_id != ident:
+            return False
+        focus_widget.setFocus()
+        focus_widget.selectAll()
+        return True
+
+    def _refresh_committed_form(self):
+        """A successful commit cannot be undone by failure to reload the list."""
+        try:
+            self.refresh()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            self.msg(f"Данные сохранены, но список не обновлен: {exc}. Обновите список.")
+
     def _replace_record_list(self, records, make_item, *, auto_select=False):
         """Rebuild a list without transient selection events or stale binding."""
         target_id = self.current_id
+        prepared = []
+        for record in records:
+            item = make_item(record)
+            item.setData(Qt.UserRole, record["id"])
+            prepared.append((record["id"], item))
         blocked = self.list.blockSignals(True)
         try:
             self.list.clear()
             select_row = -1
-            for record in records:
-                item = make_item(record)
-                item.setData(Qt.UserRole, record["id"])
+            for record_id, item in prepared:
                 self.list.addItem(item)
-                if record["id"] == target_id:
+                if record_id == target_id:
                     select_row = self.list.count() - 1
         finally:
             self.list.blockSignals(blocked)
@@ -606,6 +675,7 @@ class BaseTab(QWidget):
         return result
 
     def _offer_conflict_reload(self):
+        target = (getattr(self, "current_id", None), self._form_signature())
         answer = QMessageBox.question(
             self, "Данные изменились",
             f"{self._manual_conflict}\n\nЗагрузить актуальные данные? "
@@ -614,6 +684,9 @@ class BaseTab(QWidget):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if answer != QMessageBox.Yes:
+            return
+        if target != (getattr(self, "current_id", None), self._form_signature()):
+            self.msg("Запись или введенные данные изменились. Повторите сохранение.")
             return
         previous = getattr(self, "_form_snapshot", None)
         self._remember_form_state()
@@ -669,6 +742,10 @@ def restore_combo_selection(combo: QComboBox, old_data: Any = None, old_text: st
     idx = -1
     if old_data is not None:
         idx = combo.findData(old_data)
+    if old_data is not None and idx < 0:
+        # A different record with the same name is not the previous selection.
+        combo.setCurrentIndex(combo.findData(None))
+        return
     if idx < 0 and old_text:
         idx = combo.findText(old_text)
     if idx >= 0:
@@ -725,17 +802,22 @@ def work_display(row: Any) -> str:
 def fill_combo(combo: QComboBox, sql: str, params: tuple = (), empty: str | None = None, preserve: bool = True):
     old_data = combo.currentData() if preserve else None
     old_text = combo.currentText() if preserve else ""
-    combo.blockSignals(True)
-    combo.clear()
-    if empty is not None:
-        combo.addItem(empty, None)
-    for r in db.rows(sql, params):
-        fields = dict(r)
-        label = fields["name"] if "name" in fields else r[1]
-        combo.addItem(str(label), fields["id"])
-    if preserve:
-        restore_combo_selection(combo, old_data, old_text)
-    combo.blockSignals(False)
+    records = []
+    for row in db.rows(sql, params):
+        fields = dict(row)
+        label = fields["name"] if "name" in fields else row[1]
+        records.append((str(label), fields["id"]))
+    blocked = combo.blockSignals(True)
+    try:
+        combo.clear()
+        if empty is not None:
+            combo.addItem(empty, None)
+        for label, ident in records:
+            combo.addItem(label, ident)
+        if preserve:
+            restore_combo_selection(combo, old_data, old_text)
+    finally:
+        combo.blockSignals(blocked)
     if isinstance(combo, ClickComboBox):
         combo._update_selected_tooltip(combo.currentText())
 

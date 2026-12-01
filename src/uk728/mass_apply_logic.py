@@ -5,12 +5,13 @@ The entire plan is rebuilt inside BEGIN IMMEDIATE before any changes are made.
 """
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException, InvalidOperation
 from fractions import Fraction
 from math import isfinite
 from typing import Any
 
 from . import db
+from .utils import record_id
 
 CENT = Decimal("0.01")
 
@@ -41,7 +42,7 @@ class OutdatedPreview(ValueError):
 
 
 def amount(value: Any, label: str, *, strictly_positive: bool = False) -> Decimal:
-    text = str(value if value is not None else "").strip().replace(" ", "").replace(",", ".")
+    text = str(value if value is not None else "").strip().replace("\xa0", "").replace(" ", "").replace(",", ".")
     if not text:
         raise ValueError(f"Введите значение поля «{label}».")
     try:
@@ -53,6 +54,8 @@ def amount(value: Any, label: str, *, strictly_positive: bool = False) -> Decima
                          else f"Поле «{label}» не может быть отрицательным.")
     if result > Decimal("1000000000000"):
         raise ValueError(f"Слишком большое значение поля «{label}».")
+    if result and not float(result):
+        raise ValueError(f"Слишком малое значение поля «{label}».")
     return result
 
 
@@ -73,25 +76,39 @@ def _validate_mode_values(inputs, result, mode):
         result["total"] = str(total)
 
 
+def _flag(inputs, key):
+    value = inputs.get(key, False)
+    if not isinstance(value, bool):
+        raise ValueError("Некорректный флаг массового заполнения.")
+    return value
+
+
+def _target_ids(inputs):
+    targets = inputs.get("house_ids", [])
+    if not isinstance(targets, (list, tuple, set, frozenset)):
+        raise ValueError("Некорректный список домов.")
+    return sorted({record_id(value) for value in targets})
+
+
 def validate_inputs(inputs: dict[str, Any]) -> dict[str, Any]:
     mode = str(inputs.get("mode") or "")
     if mode not in MODES:
         raise ValueError("Выберите способ расчета.")
-    cid = int(inputs.get("company_id") or 0)
-    wid = int(inputs.get("work_id") or 0)
-    year = int(inputs.get("year") or 0)
+    cid = record_id(inputs.get("company_id"), allow_empty=True)
+    wid = record_id(inputs.get("work_id"), allow_empty=True)
+    year = record_id(inputs.get("year"), allow_empty=True)
     if not cid or not wid:
         raise ValueError("Выберите управляющую организацию и работу.")
     if year < 2000 or year > 2100:
         raise ValueError("Некорректный отчетный год.")
-    targets = sorted({int(x) for x in inputs.get("house_ids", [])})
+    targets = _target_ids(inputs)
     if not targets:
         raise ValueError("Отметьте хотя бы один дом для заполнения.")
     result = {
         "company_id": cid, "work_id": wid, "year": year, "house_ids": targets,
-        "mode": mode, "create_missing": bool(inputs.get("create_missing")),
-        "update_existing": bool(inputs.get("update_existing")),
-        "override_manual": bool(inputs.get("override_manual")) and bool(inputs.get("update_existing")),
+        "mode": mode, "create_missing": _flag(inputs, "create_missing"),
+        "update_existing": _flag(inputs, "update_existing"),
+        "override_manual": _flag(inputs, "override_manual") and _flag(inputs, "update_existing"),
         "rate": "", "months": 12, "quantity": "", "total": "",
     }
     _validate_mode_values(inputs, result, mode)
@@ -229,7 +246,8 @@ def _calculate_row(area, mode, rate, total, qty, months, split_cost):
         price = rate
         cost = price * line_qty
         unit = "усл."
-    if not all(isfinite(float(value)) for value in (cost, price, line_qty)):
+    if not all(isfinite(float(value)) and (not value or float(value) != 0)
+               for value in (cost, price, line_qty)):
         raise ValueError("Результат расчета превышает допустимый числовой диапазон.")
     return {"cost": float(cost), "price": float(price), "quantity": float(line_qty), "unit": unit}
 
@@ -248,7 +266,10 @@ def _calculate_rows(inputs, rows):
     for idx, row in enumerate(actionable):
         area = _decimal(row["area"])
         split_cost = split_costs[idx] if mode == "split" else None
-        row.update(_calculate_row(area, mode, rate, total, qty, months, split_cost))
+        try:
+            row.update(_calculate_row(area, mode, rate, total, qty, months, split_cost))
+        except DecimalException as exc:
+            raise ValueError("Результат расчета превышает допустимый числовой диапазон.") from exc
     return actionable
 
 
@@ -274,12 +295,15 @@ def build_plan(conn, raw_inputs: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Список домов изменился. Обновите выбор домов.")
     rows = _preview_rows(conn, inputs, work, table, houses)
     actionable = _calculate_rows(inputs, rows)
+    total_cost = float(sum((_decimal(r["cost"]) for r in actionable), Decimal(0)))
+    if not isfinite(total_cost):
+        raise ValueError("Общая стоимость превышает допустимый числовой диапазон.")
     summary = {
         "insert": sum(r["action"] in ("insert", "create") for r in rows),
         "update": sum(r["action"] == "update" for r in rows),
         "skip": sum(r["action"].startswith("skip") for r in rows),
         "create_reports": sum(r["action"] == "create" for r in rows),
-        "cost": float(sum((_decimal(r["cost"]) for r in actionable), Decimal(0))),
+        "cost": total_cost,
     }
     return {
         "inputs": inputs,

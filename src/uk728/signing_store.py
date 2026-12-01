@@ -49,12 +49,15 @@ def write_signature(conn, person_id, record):
         OR settings<>excluded.settings""", (person_id, *record))
 
 
-def save_signature(person_id, content, name="", settings=None):
+def save_signature(person_id, content, name="", settings=None, *, expected=None):
     record = image_record(content, name, settings, kind="signature") if content is not None else None
     with closing(db.connect()) as conn, conn:
+        conn.execute(db.BEGIN_IMMEDIATE_SQL)
         owner = conn.execute("SELECT assistant_source_id FROM signatories WHERE id=?", (person_id,)).fetchone()
         if owner is None or owner["assistant_source_id"] is not None:
             raise ValueError("Подпись из Ассистента изменяется только в Ассистенте.")
+        if expected is not None and read_signature(person_id, conn) != expected:
+            raise ValueError("Подпись изменилась после открытия. Повторите операцию.")
         write_signature(conn, person_id, record)
 
 
@@ -72,15 +75,21 @@ def write_options(conn, company_id, options):
          int(options["customer_signature_placeholder"])))
 
 
-def save_options(company_id, **changes):
+def save_options(company_id, *, expected=None, **changes):
     allowed = {"stamp", "stamp_name", "stamp_settings", "insert_images", "customer_signature_placeholder"}
     if set(changes) - allowed:
         raise ValueError("Неизвестная настройка подписания.")
+    for key in ("insert_images", "customer_signature_placeholder"):
+        if key in changes and (type(changes[key]) not in (bool, int) or changes[key] not in (0, 1)):
+            raise ValueError("Некорректный флаг настроек подписания.")
     with closing(db.connect()) as conn, conn:
+        conn.execute(db.BEGIN_IMMEDIATE_SQL)
         owner = conn.execute("SELECT assistant_source_id FROM companies WHERE id=?", (company_id,)).fetchone()
         if owner is None or owner["assistant_source_id"] is not None:
             raise ValueError("Параметры связанной УО изменяются в Ассистенте.")
         options = read_options(company_id, conn)
+        if expected is not None and options != expected:
+            raise ValueError("Настройки подписания изменились после открытия. Повторите операцию.")
         options.update(changes)
         if options["stamp"] is not None:
             content, name, settings = image_record(options["stamp"], options["stamp_name"],

@@ -16,7 +16,10 @@ from datetime import datetime
 from pathlib import Path
 
 from .db import SCHEMA_VERSION, read_schema_version
-from .paths import data_dir, db_path, make_backup, logical_connection_digest
+from .paths import (
+    data_dir, db_path, make_backup, logical_connection_digest, finalize_standalone_copy,
+    same_database_file, cleanup_private_snapshot, copy_sqlite_snapshot,
+)
 
 
 # Baseline columns not provided by any existing migration. Legacy optional
@@ -72,6 +75,61 @@ def _verify_columns(conn: sqlite3.Connection, tables: set[str], version: int | N
                 f"Несовместимая структура резервной копии: {table}, "
                 f"нет столбцов: {', '.join(sorted(absent))}."
             )
+_PRIMARY_KEYS = {
+    "app_meta": "key", "signatory_images": "person_id",
+    "organization_signing": "company_id", "report_signing": "report_id",
+}
+_UNIQUE_KEYS = {
+    "reports": ("house_id", "year", "period_start", "period_end"),
+    "report_financials": ("report_id", "payer_type"),
+    "report_claims": ("report_id",),
+}
+_SET_NULL = "SET NULL"
+_CASCADE = "CASCADE"
+_REQUIRED_RELATIONS = (
+    ("houses", "company_id", "companies", _SET_NULL),
+    ("reports", "company_id", "companies", _SET_NULL),
+    ("reports", "house_id", "houses", _SET_NULL),
+    ("template_items", "template_id", "templates", _CASCADE),
+    ("report_content_items", "report_id", "reports", _CASCADE),
+    ("report_repair_items", "report_id", "reports", _CASCADE),
+    ("report_management_items", "report_id", "reports", _CASCADE),
+    ("report_financials", "report_id", "reports", _CASCADE),
+    ("report_claims", "report_id", "reports", _CASCADE),
+    ("signatories", "company_id", "companies", _CASCADE),
+    ("signatories", "house_id", "houses", _CASCADE),
+    ("signatory_images", "person_id", "signatories", _CASCADE),
+    ("organization_signing", "company_id", "companies", _CASCADE),
+    ("report_signing", "report_id", "reports", _CASCADE),
+)
+
+
+def _unique_keys(conn, table):
+    keys = set()
+    for index in conn.execute(f'PRAGMA index_list("{table}")'):
+        if index[2] and not index[4]:
+            escaped = index[1].replace('"', '""')
+            keys.add(tuple(row[2] for row in conn.execute(f'PRAGMA index_info("{escaped}")')))
+    return keys
+
+
+def _verify_current_constraints(conn):
+    # Column presence alone does not guarantee safe writes or cascaded deletes.
+    for table in (*_BASE_COLUMNS, *_OPTIONAL_LEGACY_TABLES):
+        expected = _PRIMARY_KEYS.get(table, "id")
+        primary = [row[1] for row in conn.execute(f'PRAGMA table_info("{table}")') if row[5]]
+        if primary != [expected]:
+            raise ValueError(f"Несовместимый первичный ключ резервной копии: {table}.")
+    for table, columns in _UNIQUE_KEYS.items():
+        if columns not in _unique_keys(conn, table):
+            raise ValueError(f"Отсутствует ограничение уникальности резервной копии: {table}.")
+    for table, column, target, action in _REQUIRED_RELATIONS:
+        links = {(row[3], row[2], row[4], row[6])
+                 for row in conn.execute(f'PRAGMA foreign_key_list("{table}")')}
+        if (column, target, "id", action) not in links:
+            raise ValueError(f"Отсутствует обязательная связь резервной копии: {table}.{column}.")
+
+
 _PENDING_NAME = re.compile(r"^\.restore_pending_[0-9a-f]{32}\.db$")
 
 
@@ -108,6 +166,8 @@ def verify_backup(path: Path, *, include_digest: bool = False) -> dict:
                 raise ValueError("Файл не является полной базой «Отчетности УК».")
             version = read_schema_version(conn)
             _verify_columns(conn, tables, version)
+            if version == SCHEMA_VERSION:
+                _verify_current_constraints(conn)
             if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise ValueError("В резервной копии нарушены связи между записями.")
             companies = conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0]
@@ -135,7 +195,7 @@ def _pending_file(record: dict) -> Path:
         raise ValueError("Неверный путь подготовленной копии.")
     root = (data_dir() / "backups").resolve()
     path = root / name
-    if path.resolve().parent != root or path.is_symlink():
+    if path.resolve().parent != root or path.is_symlink() or same_database_file(path, db_path()):
         raise ValueError("Подготовленная копия находится вне разрешённой папки.")
     return path
 
@@ -151,6 +211,15 @@ def pending_restore() -> dict | None:
     if not isinstance(record, dict):
         raise ValueError("Неверный формат заявки на восстановление.")
     _pending_file(record)
+    checksum = record.get("sha256")
+    if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+        raise ValueError("Неверная контрольная сумма заявки на восстановление.")
+    summary = record.get("summary", {})
+    if not isinstance(summary, dict):
+        raise ValueError("Неверный формат сведений заявки на восстановление.")
+    digest = summary.get("logical_digest")
+    if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise ValueError("Неверная контрольная сумма данных заявки на восстановление.")
     return record
 
 
@@ -159,7 +228,7 @@ def stage_restore(selected: Path, *, expected_digest: str | None = None) -> dict
     if pending_restore() is not None:
         raise RuntimeError("Восстановление уже подготовлено. Сначала отмените его.")
     source = Path(selected)
-    if source.resolve() == db_path().resolve():
+    if same_database_file(source, db_path()):
         raise ValueError("Нельзя выбирать открытую рабочую базу. Выберите резервную копию.")
     details = verify_backup(source, include_digest=True)
     if expected_digest is not None and details["logical_digest"] != expected_digest:
@@ -170,7 +239,8 @@ def stage_restore(selected: Path, *, expected_digest: str | None = None) -> dict
     try:
         with (closing(_read_only(source)) as original,
               closing(sqlite3.connect(str(temporary), timeout=30)) as destination):
-            original.backup(destination)
+            copy_sqlite_snapshot(original, destination)
+            finalize_standalone_copy(destination)
         os.replace(temporary, target)
         copied = verify_backup(target, include_digest=True)
         if copied["logical_digest"] != details["logical_digest"]:
@@ -190,8 +260,8 @@ def stage_restore(selected: Path, *, expected_digest: str | None = None) -> dict
         os.replace(temporary_marker, marker)
         return request
     except Exception:
-        temporary.unlink(missing_ok=True)
-        target.unlink(missing_ok=True)
+        cleanup_private_snapshot(temporary)
+        cleanup_private_snapshot(target)
         _marker_path().with_suffix(".tmp").unlink(missing_ok=True)
         raise
 
@@ -202,7 +272,7 @@ def cancel_restore() -> bool:
         return False
     snapshot = _pending_file(record)
     _marker_path().unlink()
-    snapshot.unlink(missing_ok=True)
+    cleanup_private_snapshot(snapshot)
     return True
 
 
@@ -222,9 +292,33 @@ def _verify_pending_snapshot(snapshot, record):
     if not snapshot.is_file() or _sha256(snapshot) != record.get("sha256"):
         raise ValueError("Подготовленная копия была изменена или пропала. Текущая база не затронута.")
     expected = record.get("summary", {}).get("logical_digest")
-    details = verify_backup(snapshot, include_digest=expected is not None)
+    details = verify_backup(snapshot, include_digest=True)
     if expected is not None and details["logical_digest"] != expected:
         raise ValueError("Подготовленная копия была изменена. Текущая база не затронута.")
+    return details["logical_digest"]
+
+
+def _copy_database(source, destination):
+    with (closing(_read_only(source)) as original,
+          closing(sqlite3.connect(str(destination), timeout=30)) as target):
+        copy_sqlite_snapshot(original, target)
+
+
+def _verify_restored_data(path, expected):
+    if verify_backup(path, include_digest=True)["logical_digest"] != expected:
+        raise ValueError("Восстановленные данные не совпадают с проверенной копией.")
+
+
+def _restore_new_database(snapshot, live, expected):
+    temporary = live.with_name(".restore_new_" + uuid.uuid4().hex + ".db")
+    try:
+        _copy_database(snapshot, temporary)
+        with closing(sqlite3.connect(str(temporary), timeout=30)) as conn:
+            finalize_standalone_copy(conn)
+        _verify_restored_data(temporary, expected)
+        os.replace(temporary, live)
+    finally:
+        cleanup_private_snapshot(temporary)
 
 
 def apply_pending_restore() -> Path | None:
@@ -243,24 +337,22 @@ def apply_pending_restore() -> Path | None:
         if guard is None:
             raise RuntimeError("Не удалось защитить текущую базу перед восстановлением.")
         verify_backup(guard)
-    _verify_pending_snapshot(snapshot, record)
-    try:
+    expected = _verify_pending_snapshot(snapshot, record)
+    if guard is None:
+        _restore_new_database(snapshot, live, expected)
+    else:
         # SQLite's online backup API manages existing WAL files correctly.
-        # It is safer than replacing only .db while -wal/-shm may be present.
-        with (closing(_read_only(snapshot)) as original,
-              closing(sqlite3.connect(str(live), timeout=30)) as destination):
-            original.backup(destination)
-        verify_backup(live)
-    except Exception:
-        # If the destination was touched and a guard exists, attempt rollback.
-        # On a second failure, abort startup; do not open a possibly damaged DB.
-        if guard is not None:
-            with (closing(_read_only(guard)) as old,
-                  closing(sqlite3.connect(str(live), timeout=30)) as destination):
-                old.backup(destination)
-            verify_backup(live)
-        raise
+        # Verify actual contents, not only schema and structural integrity.
+        guard_digest = verify_backup(guard, include_digest=True)["logical_digest"]
+        try:
+            _copy_database(snapshot, live)
+            _verify_restored_data(live, expected)
+        except Exception:
+            # On a second failure abort startup and preserve the guard.
+            _copy_database(guard, live)
+            _verify_restored_data(live, guard_digest)
+            raise
     # Removing the marker last makes an interrupted restore retryable.
     _marker_path().unlink()
-    snapshot.unlink(missing_ok=True)
+    cleanup_private_snapshot(snapshot)
     return guard

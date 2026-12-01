@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from src.uk728 import db
+from src.uk728 import backup_restore, db, paths
 from src.uk728.backup_restore import (
     verify_backup, stage_restore, pending_restore,
     cancel_restore, apply_pending_restore,
@@ -267,6 +267,108 @@ class BackupRestorationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Неверный путь"):
             pending_restore()
         marker.unlink()
+
+
+    def test_restore_rolls_back_valid_but_different_data(self):
+        self.create_company("Учебная копия")
+        source = make_backup("manual")
+        stage_restore(source)
+        self.create_company("Учебное актуальное изменение")
+        before = paths._logical_digest(db_path())
+        copy = backup_restore._copy_database
+        calls = []
+
+        def copy_and_change(source_path, target_path):
+            calls.append(source_path)
+            copy(source_path, target_path)
+            if len(calls) == 1:
+                with closing(sqlite3.connect(target_path)) as conn, conn:
+                    conn.execute("UPDATE companies SET name='Учебная подмена'")
+
+        with patch.object(backup_restore, "_copy_database", side_effect=copy_and_change):
+            with self.assertRaisesRegex(ValueError, "не совпадают"):
+                apply_pending_restore()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(paths._logical_digest(db_path()), before)
+        self.assertEqual(paths._logical_digest(calls[1]), before)
+        self.assertIsNotNone(pending_restore())
+        self.assertIsNotNone(apply_pending_restore())
+        self.assertEqual(self.count_companies(), 1)
+
+    def test_restore_without_live_database_is_published_only_after_verification(self):
+        self.create_company("Учебная копия")
+        source = make_backup("manual")
+        stage_restore(source)
+        db_path().unlink()
+        copy = backup_restore._copy_database
+
+        def copy_and_change(source_path, target_path):
+            copy(source_path, target_path)
+            with closing(sqlite3.connect(target_path)) as conn, conn:
+                conn.execute("UPDATE companies SET name='Учебная подмена'")
+
+        with patch.object(backup_restore, "_copy_database", side_effect=copy_and_change):
+            with self.assertRaisesRegex(ValueError, "не совпадают"):
+                apply_pending_restore()
+        self.assertFalse(db_path().exists())
+        self.assertFalse(list(data_dir().glob(".restore_new_*")))
+        self.assertIsNotNone(pending_restore())
+        self.assertIsNone(apply_pending_restore())
+        self.assertEqual(paths._logical_digest(db_path()), paths._logical_digest(source))
+        self.assertIsNone(pending_restore())
+
+    def test_stage_failure_removes_temporary_files_and_keeps_live_data(self):
+        self.create_company("Учебная организация")
+        source = make_backup("manual")
+        before = paths._logical_digest(db_path())
+        replace = backup_restore.os.replace
+
+        def reject_marker(source_path, target_path):
+            if target_path == backup_restore._marker_path():
+                raise OSError("synthetic marker write failure")
+            return replace(source_path, target_path)
+
+        with patch.object(backup_restore.os, "replace", side_effect=reject_marker):
+            with self.assertRaisesRegex(OSError, "marker write failure"):
+                stage_restore(source)
+        self.assertIsNone(pending_restore())
+        self.assertFalse(list((data_dir() / "backups").glob(".restore_pending_*")))
+        self.assertFalse(list(data_dir().glob(".restore_request.tmp")))
+        self.assertEqual(paths._logical_digest(db_path()), before)
+
+    def test_missing_live_guard_does_not_modify_database(self):
+        self.create_company("Учебная организация")
+        source = make_backup("manual")
+        stage_restore(source)
+        self.create_company("Учебное новое изменение")
+        before = paths._logical_digest(db_path())
+        with patch.object(backup_restore, "make_backup", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "защитить"):
+                apply_pending_restore()
+        self.assertEqual(paths._logical_digest(db_path()), before)
+        self.assertIsNotNone(pending_restore())
+
+
+    def test_new_backups_and_staged_snapshots_are_standalone(self):
+        self.create_company("Учебная организация")
+        with closing(db.connect()) as live:
+            self.assertEqual(live.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+            with live:
+                live.execute("INSERT INTO companies(name) VALUES('Учебная запись WAL')")
+            before = paths._logical_digest(db_path())
+            source = make_backup("manual")
+            self.assertEqual(paths._logical_digest(source), before)
+            self.assertEqual(live.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+        request = stage_restore(source)
+        staged = data_dir() / "backups" / request["snapshot"]
+        for snapshot in (source, staged):
+            with closing(sqlite3.connect(snapshot.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+            self.assertEqual(paths._logical_digest(snapshot), before)
+            for suffix in ("-wal", "-shm", "-journal"):
+                self.assertFalse(snapshot.with_name(snapshot.name + suffix).exists())
+        self.assertTrue(cancel_restore())
+        self.assertFalse(list(staged.parent.glob(staged.name + "*")))
 
 
 if __name__ == "__main__":

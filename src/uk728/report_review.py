@@ -10,6 +10,10 @@ from math import isfinite
 from typing import Any
 
 from .report_signing import verify_snapshot
+from .utils import finite_total, record_id, validate_claim_counts
+
+CONTENT_SECTION = "Содержание"
+REPAIR_SECTION = "Текущий ремонт"
 
 
 def _date(value: Any) -> date | None:
@@ -27,7 +31,7 @@ def _date(value: Any) -> date | None:
 def _number(value: Any) -> float:
     try:
         return float(value or 0)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return 0.0
 
 
@@ -90,8 +94,8 @@ def _check_period_dates(report, year, errors, warnings):
 
 def _check_period(report, errors, warnings):
     try:
-        year = int(report.get("year") or 0)
-    except (ValueError, TypeError, OverflowError):
+        year = record_id(report.get("year"))
+    except ValueError:
         year = 0
     if not 2000 <= year <= 2100:
         errors.append("Некорректный отчетный год.")
@@ -125,9 +129,9 @@ def _check_numbers(bundle, report, house, errors):
         ("Площадь", [house], ("total_area",)),
         ("Общие сведения", [report], ("management_cost", "repair_start_balance",
           "repair_accrual", "repair_work_cost", "repair_end_balance")),
-        ("Содержание", bundle.get("content") or [],
+        (CONTENT_SECTION, bundle.get("content") or [],
          ("unit_price", "plan_qty", "plan_cost", "actual_qty", "actual_cost")),
-        ("Текущий ремонт", bundle.get("repair") or [], ("cost",)),
+        (REPAIR_SECTION, bundle.get("repair") or [], ("cost",)),
         ("Управление", bundle.get("management") or [], ("unit_price", "qty", "cost")),
         ("Начисления", bundle.get("financials") or [], ("debt_start", "accrued", "paid", "debt_end")),
         ("Претензионная работа", [bundle.get("claims") or {}],
@@ -137,6 +141,31 @@ def _check_numbers(bundle, report, house, errors):
         for index, item in enumerate(entries, 1):
             if not _valid_numbers(item, fields):
                 errors.append(f"{section}: строка {index} содержит некорректное число.")
+
+
+def validate_export_numbers(bundle):
+    """Do not let direct generators silently format invalid saved numbers."""
+    errors = []
+    _check_numbers(bundle, bundle.get("report") or {}, bundle.get("house") or {}, errors)
+    if errors:
+        raise ValueError(errors[0])
+
+
+def _check_totals(bundle, errors):
+    sections = (
+        (CONTENT_SECTION, "content", ("plan_cost", "actual_cost")),
+        (REPAIR_SECTION, "repair", ("cost",)),
+        ("Управление", "management", ("cost",)),
+        ("Начисления", "financials", ("debt_start", "accrued", "paid", "debt_end")),
+    )
+    for section, key, fields in sections:
+        entries = bundle.get(key) or []
+        for field in fields:
+            try:
+                finite_total(item.get(field) for item in entries)
+            except ValueError:
+                errors.append(f"{section}: итоговая сумма превышает допустимый числовой диапазон.")
+                break
 
 
 def _incomplete_imported_repair(item):
@@ -165,8 +194,8 @@ def _check_section_rows(section, key, entries, errors):
 def _check_sections(bundle, errors, warnings):
     counts = {}
     for section, key in (
-        ("Содержание", "content"),
-        ("Текущий ремонт", "repair"),
+        (CONTENT_SECTION, "content"),
+        (REPAIR_SECTION, "repair"),
         ("Управление (внутренние строки)", "management"),
         ("Начисления и поступления", "financials"),
     ):
@@ -174,8 +203,8 @@ def _check_sections(bundle, errors, warnings):
         counts[key] = len(entries)
         if key == "content" and not entries:
             warnings.append("В разделе 1 «Содержание» нет работ или услуг.")
-        if key == "financials" and not entries:
-            warnings.append("Не заполнены строки начислений и поступлений.")
+        if key == "financials" and {item.get("payer_type") for item in entries} != {"Собственники", "Наниматели"}:
+            warnings.append("Не заполнены все строки начислений и поступлений (собственники и наниматели).")
         _check_section_rows(section, key, entries, errors)
     return counts
 
@@ -197,6 +226,23 @@ def _check_imported_work(bundle, warnings):
             "фактическое выполнение: проверьте и заполните графы «Выполнено» "
             "или подтвердите обоснованность нулевых значений перед выгрузкой."
         )
+
+
+def _check_content_products(bundle, warnings):
+    # Appendix 2 specifies columns 6 = 4 × 5 and 8 = 4 × 7.
+    # Explicit/manual figures are preserved, but deviations must be visible.
+    for index, item in enumerate(bundle.get("content") or [], 1):
+        fields = ("unit_price", "plan_qty", "actual_qty", "plan_cost", "actual_cost")
+        if not _valid_numbers(item, fields):
+            continue
+        price = _number(item.get("unit_price"))
+        for qty, cost, column in (("plan_qty", "plan_cost", 6), ("actual_qty", "actual_cost", 8)):
+            expected = price * _number(item.get(qty))
+            if abs(expected - _number(item.get(cost))) > 0.01:
+                warnings.append(
+                    f"Содержание: строка {index}, графа {column} отличается от произведения "
+                    "цены и количества. Проверьте введенную стоимость."
+                )
 
 
 def _check_management(bundle, report, counts, warnings):
@@ -223,8 +269,14 @@ def inspect_report(bundle: dict[str, Any]) -> dict[str, Any]:
     year, start = _check_period(report, errors, warnings)
     _check_previous(bundle, report, start, warnings)
     _check_numbers(bundle, report, house, errors)
+    try:
+        validate_claim_counts(bundle.get("claims") or {})
+    except ValueError as exc:
+        errors.append(str(exc))
+    _check_totals(bundle, errors)
     counts = _check_sections(bundle, errors, warnings)
     _check_imported_work(bundle, warnings)
+    _check_content_products(bundle, warnings)
     _check_management(bundle, report, counts, warnings)
     try:
         verify_snapshot(bundle)

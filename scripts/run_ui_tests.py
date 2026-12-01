@@ -10,6 +10,31 @@ import argparse
 import faulthandler
 import sys
 import unittest
+from contextlib import contextmanager
+import traceback
+
+
+def accepted(result: unittest.TestResult) -> bool:
+    """No empty, skipped or expected-failure suite may certify a build."""
+    return (result.testsRun > 0 and result.wasSuccessful()
+            and not result.skipped and not result.expectedFailures)
+
+
+@contextmanager
+def capture_unhandled_exceptions():
+    """Qt slot exceptions otherwise print a traceback but leave unittest green."""
+    errors = []
+    previous = sys.excepthook
+
+    def record(exc_type, exc, tb):
+        errors.append(str(exc))
+        traceback.print_exception(exc_type, exc, tb)
+
+    sys.excepthook = record
+    try:
+        yield errors
+    finally:
+        sys.excepthook = previous
 
 
 def main() -> int:
@@ -21,8 +46,15 @@ def main() -> int:
     faulthandler.dump_traceback_later(args.timeout, repeat=False, exit=True)
     try:
         suite = unittest.defaultTestLoader.discover("tests", pattern=args.pattern)
-        result = unittest.TextTestRunner(verbosity=2).run(suite)
-        return 0 if result.wasSuccessful() else 1
+        with capture_unhandled_exceptions() as errors:
+            result = unittest.TextTestRunner(verbosity=2).run(suite)
+        if errors:
+            print(f"Unhandled callback exceptions: {len(errors)}", file=sys.stderr)
+            return 1
+        if not accepted(result):
+            print("Acceptance requires nonempty tests without skips or expected failures.", file=sys.stderr)
+            return 1
+        return 0
     finally:
         faulthandler.cancel_dump_traceback_later()
 

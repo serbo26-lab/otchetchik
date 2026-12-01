@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import sqlite3
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
@@ -148,10 +149,16 @@ class BackupsTab(BaseTab):
                 self, "Сведения Ассистента не обновлены",
                 f"{exc}\n\nБаза Ассистента не изменялась."
             )
-            self.update_assistant_status(f"Последняя попытка: ошибка чтения ({exc}).")
+            self._show_sync_status(f"Последняя попытка: ошибка чтения ({exc}).")
             return
         if is_main_window:
-            win.reload_after_assistant_sync()
+            try:
+                win.reload_after_assistant_sync()
+            except Exception as exc:
+                self._show_sync_status(f"Синхронизация сохранена, но интерфейс не обновлён: {exc}")
+                QMessageBox.warning(self, "Данные сохранены",
+                                    f"Не удалось обновить интерфейс: {exc}. Откройте вкладку заново.")
+                return
         message = (
             f"Загружено: УО — {result.organizations}, домов — {result.houses}, "
             f"подписантов — {result.signatories}. "
@@ -170,8 +177,15 @@ class BackupsTab(BaseTab):
                 f" У {result.missing_management_start} домов в источнике "
                 "не указана дата начала управления."
             )
-        self.update_assistant_status(message)
+        self._show_sync_status(message)
         self.msg("Данные Ассистента прочитаны. Изменена только локальная база Отчётчика.")
+
+    def _show_sync_status(self, message):
+        try:
+            self.update_assistant_status(message)
+        except Exception as exc:
+            self.assistant_summary.setText(message + f"\nНе удалось обновить состояние подключения: {exc}")
+            self.assistant_sync_button.setEnabled(False)
 
     def choose_assistant_source(self):
         default = assistant_source.configured_source_path()
@@ -256,28 +270,36 @@ class BackupsTab(BaseTab):
         )
 
     def refresh(self):
-        self.update_assistant_status()
+        self._show_sync_status("")
         selected = self._selected_path()
         folder = data_dir() / "backups"
-        backups = sorted(
-            folder.glob("reporting_728_*.db"),
-            key=lambda p: p.stat().st_mtime, reverse=True
-        )
-        self.archive_list.blockSignals(True)
-        self.archive_list.clear()
-        for source in backups:
-            stamp = datetime.fromtimestamp(source.stat().st_mtime).strftime("%d.%m.%Y %H:%M")
-            size = source.stat().st_size / (1024 * 1024)
-            item = QListWidgetItem(f"{stamp} · {size:.2f} МБ · {source.name}")
-            item.setToolTip(str(source))
-            item.setData(Qt.UserRole, str(source))
-            self.archive_list.addItem(item)
-            if selected == source:
-                self.archive_list.setCurrentItem(item)
-        self.archive_list.blockSignals(False)
+        backups = []
+        unavailable = 0
+        for source in folder.glob("reporting_728_*.db"):
+            try:
+                backups.append((source, source.stat()))
+            except OSError:
+                unavailable += 1
+        backups.sort(key=lambda entry: entry[1].st_mtime, reverse=True)
+        blocked = self.archive_list.blockSignals(True)
+        try:
+            self.archive_list.clear()
+            for source, metadata in backups:
+                stamp = datetime.fromtimestamp(metadata.st_mtime).strftime("%d.%m.%Y %H:%M")
+                size = metadata.st_size / (1024 * 1024)
+                item = QListWidgetItem(f"{stamp} · {size:.2f} МБ · {source.name}")
+                item.setToolTip(str(source))
+                item.setData(Qt.UserRole, str(source))
+                self.archive_list.addItem(item)
+                if selected == source:
+                    self.archive_list.setCurrentItem(item)
+        finally:
+            self.archive_list.blockSignals(blocked)
         self.archive_list.setVisible(bool(backups))
         self.empty_archive_hint.setVisible(not backups)
         self._selection_changed()
+        if unavailable:
+            self.info.append(f"Недоступных копий: {unavailable}. Обновите список повторно.")
 
     def backup_now(self):
         try:
@@ -287,7 +309,12 @@ class BackupsTab(BaseTab):
         except Exception as exc:
             QMessageBox.warning(self, "Резервная копия не создана", str(exc))
             return
-        self.refresh()
+        try:
+            self.refresh()
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Копия создана",
+                                f"{path}\nНе удалось обновить список: {exc}")
+            return
         for index in range(self.archive_list.count()):
             if self.archive_list.item(index).data(Qt.UserRole) == str(path):
                 self.archive_list.setCurrentRow(index)
@@ -343,7 +370,7 @@ class BackupsTab(BaseTab):
         except Exception as exc:
             QMessageBox.warning(self, "Восстановление не подготовлено", str(exc))
             return
-        self.refresh()
+        self._refresh_restore_state()
         QMessageBox.information(
             self, "Восстановление подготовлено",
             "Закройте «Отчётность УК» и запустите программу заново. "
@@ -357,6 +384,8 @@ class BackupsTab(BaseTab):
             self._confirm_restore(path)
 
     def choose_external(self):
+        if not self.external_button.isEnabled():
+            return
         filename, _selected_filter = QFileDialog.getOpenFileName(
             self, "Выберите резервную копию Отчётности УК",
             str(data_dir() / "backups"), "База SQLite (*.db);;Все файлы (*)"
@@ -368,6 +397,15 @@ class BackupsTab(BaseTab):
         if self._restore_error:
             self._quarantine_invalid_request()
             return
+        try:
+            expected = pending_restore()
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Не удалось отменить", str(exc))
+            self.update_controls()
+            return
+        if expected is None:
+            self.update_controls()
+            return
         if QMessageBox.question(
             self, "Отменить восстановление?",
             "Отменить подготовленное восстановление? "
@@ -376,12 +414,14 @@ class BackupsTab(BaseTab):
         ) != QMessageBox.Yes:
             return
         try:
+            if pending_restore() != expected:
+                raise ValueError("Заявка изменилась. Обновите список и повторите действие.")
             cancel_restore()
         except Exception as exc:
             QMessageBox.warning(self, "Не удалось отменить", str(exc))
             self.update_controls()
             return
-        self.refresh()
+        self._refresh_restore_state()
         self.msg("Восстановление отменено.")
 
     def _quarantine_invalid_request(self):
@@ -398,8 +438,16 @@ class BackupsTab(BaseTab):
             QMessageBox.warning(self, "Не удалось отложить заявку", str(exc))
             self.update_controls()
             return
-        self.refresh()
+        self._refresh_restore_state()
         self.msg(f"Поврежденная заявка отложена: {path.name}")
+
+    def _refresh_restore_state(self):
+        try:
+            self.refresh()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            self.update_controls()
+            QMessageBox.warning(self, "Заявка изменена",
+                                f"Не удалось обновить архив: {exc}. Обновите список повторно.")
 
     def show_data_path(self):
         folder = data_dir()

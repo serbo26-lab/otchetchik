@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import sys
+import sqlite3
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QSettings
+from PySide6.QtCore import Qt, QTimer, QSettings, QLockFile
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -23,7 +24,7 @@ from . import db, assistant_source
 from .property_ui import CompaniesTab, HousesTab
 from .db import connect
 from .reports_ui import AddFromReferenceDialog, CreateReportDialog, ReportsTab
-from .paths import make_backup
+from .paths import data_dir, make_backup
 from .backup_restore import apply_pending_restore
 from .backups_ui import BackupsTab
 from .ui_style import apply_theme
@@ -141,7 +142,10 @@ class MainWindow(QMainWindow):
         self.context_timer.start(1500)
         self.refresh_context()
         self._layout_compact = None
-        QTimer.singleShot(0, self._update_responsive_layout)
+        self._layout_timer = QTimer(self)
+        self._layout_timer.setSingleShot(True)
+        self._layout_timer.timeout.connect(self._update_responsive_layout)
+        self._layout_timer.start(0)
         self.statusBar().showMessage("Готово")
 
     def resizeEvent(self, event):
@@ -342,7 +346,14 @@ class MainWindow(QMainWindow):
             self._update_next_action(current)
             self._refresh_editor_save_status(current)
         except (AttributeError, RuntimeError):
+            self._next_page = None
+            self.page_header.next_button.hide()
             self.page_header.set_context("Рабочий контекст")
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            self._next_page = None
+            self.page_header.next_button.hide()
+            self.page_header.set_context("Рабочий контекст недоступен")
+            self.statusBar().showMessage(f"Не удалось обновить контекст: {exc}", 8000)
 
     def switch_theme(self):
         self._theme = "dark" if self._theme == "light" else "light"
@@ -383,7 +394,7 @@ class MainWindow(QMainWindow):
             tab = self.tabs.currentWidget()
             if isinstance(tab, ReportsTab):
                 tab.flush_autosave()
-            elif self._can_autosave_tab(tab) and tab.save() is False:
+            elif self._can_autosave_tab(tab) and tab.save(refresh_after=False) is False:
                 raise ValueError("Не все обязательные поля заполнены.")
             path = make_backup("auto")
             if path is not None:
@@ -422,6 +433,27 @@ def main():
     install_dialog_translation(app)
     install_exception_hook()
     try:
+        lock = QLockFile(str(data_dir() / ".reporter.lock"))
+        # A running editor can legitimately be open for days.
+        lock.setStaleLockTime(0)
+        if not lock.tryLock(0):
+            QMessageBox.critical(
+                None, "База уже используется",
+                "Не удалось получить исключительный доступ к папке данных. "
+                "Закройте другой экземпляр Отчётчика или проверьте права доступа."
+            )
+            return 1
+    except OSError as exc:
+        QMessageBox.critical(None, "Не удалось открыть папку данных", str(exc))
+        return 1
+    try:
+        return _run_locked(app)
+    finally:
+        lock.unlock()
+
+
+def _run_locked(app):
+    try:
         # A restore is only safe before opening SQLite through any app page.
         protected = apply_pending_restore()
         db.init_db()
@@ -445,17 +477,24 @@ def main():
             assistant_warning = f"База Ассистента не найдена: {source}"
     except Exception as exc:
         assistant_warning = f"Не удалось обновить сведения Ассистента: {exc}"
-    window = MainWindow()
-    window.show()
+    try:
+        window = MainWindow()
+        window.show()
+    except Exception as exc:
+        QMessageBox.critical(None, "Не удалось открыть программу", str(exc))
+        return 1
     if assistant_warning:
-        window.backups_tab.update_assistant_status(assistant_warning)
+        try:
+            window.backups_tab.update_assistant_status(assistant_warning)
+        except (ValueError, OSError, sqlite3.Error):
+            window.backups_tab._show_sync_status(assistant_warning)
         window.statusBar().showMessage(assistant_warning, 15000)
     if protected is not None:
         QTimer.singleShot(
-            0, lambda: QMessageBox.information(
+            0, window, lambda: QMessageBox.information(
                 window, "База восстановлена",
                 "Восстановление выполнено. Предыдущая база сохранена как:\n"
                 + str(protected)
             )
         )
-    sys.exit(app.exec())
+    return app.exec()

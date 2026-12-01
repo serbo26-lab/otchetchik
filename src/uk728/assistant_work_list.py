@@ -16,7 +16,7 @@ from pathlib import Path
 import sqlite3
 
 from . import assistant_source, db
-from .paths import db_path, make_backup
+from .paths import db_path, make_backup, same_database_file
 from .utils import iso_date
 
 SKIP = "skip"
@@ -72,7 +72,7 @@ def _parse_amount(raw: object, label: str) -> Decimal:
         result = Decimal(value)
     except (InvalidOperation, ValueError):
         raise WorkListImportError(f"Некорректное число в графе «{label}».") from None
-    if not result.is_finite() or result < 0 or not isfinite(float(result)):
+    if not result.is_finite() or result < 0 or not isfinite(float(result)) or (result and not float(result)):
         raise WorkListImportError(f"Некорректное число в графе «{label}».")
     return result
 
@@ -99,11 +99,61 @@ def _report_digest(conn: sqlite3.Connection, report_id: int) -> tuple[str, sqlit
     return signature, row
 
 
+def _validate_source_schema(conn):
+    for table, required in (
+        ("work_lists", {"id", "house_id", "base_year", "start_year",
+                        "start_month", "end_year", "end_month", "status"}),
+        ("work_list_items", {"id", "work_list_id", "position",
+                             "work_name", "work_code", "price", "volume",
+                             "quantity", "cost", "unit_name"}),
+    ):
+        found = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (table,),
+        ).fetchone()
+        if not found:
+            raise WorkListImportError("В базе Ассистента нет перечней работ нужного формата.")
+        columns = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table})")}
+        if required - columns:
+            raise WorkListImportError("Формат перечней Ассистента несовместим с Отчётчиком.")
+
+
+def _validate_annual_list(lists, year):
+    if not lists:
+        raise WorkListImportError("Для этого дома нет перечня работ за выбранный год.")
+    if len(lists) != 1:
+        raise WorkListImportError(
+            "Для дома найдено несколько перечней за год. "
+            "Автоматический выбор небезопасен."
+        )
+    work_list = dict(lists[0])
+    list_key = str(work_list["id"] or "").strip()
+    if not list_key or list_key != str(work_list["id"]):
+        raise WorkListImportError("У перечня отсутствует корректный идентификатор.")
+    if str(work_list["status"] or "").strip() != "placed":
+        raise WorkListImportError(
+            "Выбранный перечень не имеет статуса «Размещён» в "
+            "ГИС ЖКХ Ассистенте. Черновики и отменённые перечни "
+            "не используются для автоматического заполнения отчёта."
+        )
+    if (
+        work_list["start_year"] != year
+        or work_list["end_year"] != year
+        or work_list["start_month"] != 1
+        or work_list["end_month"] != 12
+    ):
+        raise WorkListImportError(
+            "Перечень Ассистента охватывает неполный год. "
+            "Нельзя автоматически переносить его в годовой отчёт."
+        )
+    return work_list
+
+
 def _source_snapshot(path: Path, house_source_id: str, year: int):
     path = path.expanduser().absolute()
     if not path.is_file():
         raise WorkListImportError("Файл базы Ассистента недоступен.")
-    if path.resolve() == db_path().resolve():
+    if same_database_file(path, db_path()):
         raise WorkListImportError("Источником не может быть база Отчётчика.")
     try:
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro",
@@ -112,51 +162,13 @@ def _source_snapshot(path: Path, house_source_id: str, year: int):
             conn.execute("PRAGMA query_only=ON")
             conn.execute("PRAGMA busy_timeout=8000")
             conn.execute("BEGIN")
-            for table, required in (
-                ("work_lists", {"id", "house_id", "base_year", "start_year",
-                                "start_month", "end_year", "end_month", "status"}),
-                ("work_list_items", {"id", "work_list_id", "position",
-                                     "work_name", "work_code", "price", "volume",
-                                     "quantity", "cost", "unit_name"}),
-            ):
-                found = conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                    (table,),
-                ).fetchone()
-                if not found:
-                    raise WorkListImportError("В базе Ассистента нет перечней работ нужного формата.")
-                columns = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table})")}
-                if required - columns:
-                    raise WorkListImportError("Формат перечней Ассистента несовместим с Отчётчиком.")
+            _validate_source_schema(conn)
             lists = conn.execute(
                 "SELECT id,base_year,start_year,start_month,end_year,end_month,status "
                 "FROM work_lists WHERE house_id=? AND base_year=?",
                 (house_source_id, year),
             ).fetchall()
-            if not lists:
-                raise WorkListImportError("Для этого дома нет перечня работ за выбранный год.")
-            if len(lists) != 1:
-                raise WorkListImportError(
-                    "Для дома найдено несколько перечней за год. "
-                    "Автоматический выбор небезопасен."
-                )
-            work_list = dict(lists[0])
-            if str(work_list["status"] or "").strip() != "placed":
-                raise WorkListImportError(
-                    "Выбранный перечень не имеет статуса «Размещён» в "
-                    "ГИС ЖКХ Ассистенте. Черновики и отменённые перечни "
-                    "не используются для автоматического заполнения отчёта."
-                )
-            if (
-                work_list["start_year"] != year
-                or work_list["end_year"] != year
-                or work_list["start_month"] != 1
-                or work_list["end_month"] != 12
-            ):
-                raise WorkListImportError(
-                    "Перечень Ассистента охватывает неполный год. "
-                    "Нельзя автоматически переносить его в годовой отчёт."
-                )
+            work_list = _validate_annual_list(lists, year)
             records = [
                 dict(x) for x in conn.execute(
                     "SELECT id,work_code,work_name,unit_name,price,volume,"
@@ -170,6 +182,10 @@ def _source_snapshot(path: Path, house_source_id: str, year: int):
         ) from exc
     if not records:
         raise WorkListImportError("Перечень работ за выбранный год пуст.")
+    identifiers = [str(item["id"] or "").strip() for item in records]
+    if (any(not key or key != str(item["id"]) for key, item in zip(identifiers, records))
+            or len(set(identifiers)) != len(identifiers)):
+        raise WorkListImportError("В перечне работ отсутствуют уникальные идентификаторы строк.")
     raw = json.dumps(
         {"list": work_list, "items": records}, ensure_ascii=False,
         sort_keys=True, separators=(",", ":"), default=str,
@@ -195,11 +211,13 @@ def _candidate(item: dict, already: bool) -> Candidate:
         count = _parse_amount(item.get("quantity"), "Количество")
         cost = _parse_amount(item.get("cost"), "Стоимость")
         qty = volume * count
-        if not isfinite(float(qty)) or not isfinite(float(price * qty)):
+        product = price * qty
+        if not all(isfinite(float(value)) and (not value or float(value) != 0)
+                   for value in (qty, product)):
             raise WorkListImportError("Результат расчёта превышает допустимый числовой диапазон.")
         # In Assistant cost = price * volume * quantity. The official
         # content form has just price * amount, so multiply its two factors.
-        if abs(price * qty - cost) > Decimal("0.02"):
+        if abs(product - cost) > Decimal("0.02"):
             raise WorkListImportError("Стоимость не совпадает с ценой × объёмом × количеством.")
     except WorkListImportError as exc:
         problem = str(exc)
@@ -260,15 +278,24 @@ def read_preview(report_id: int) -> Preview:
     )
 
 
+def _selection_pair(pair):
+    if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+        raise WorkListImportError("Некорректный формат выбора позиции.")
+    section, unit = pair
+    if not isinstance(section, str) or section not in SECTIONS or not isinstance(unit, str):
+        raise WorkListImportError("Неверный раздел отчёта.")
+    return section, unit.strip()
+
+
 def _requested_rows(preview, selections):
+    if not isinstance(selections, dict):
+        raise WorkListImportError("Некорректный формат выбора позиции.")
     candidates = {c.item_id: c for c in preview.items}
     if set(selections) - set(candidates):
         raise WorkListImportError("В выборе обнаружены посторонние позиции.")
     requested = []
     for item_id, pair in selections.items():
-        section, unit = pair
-        if section not in SECTIONS:
-            raise WorkListImportError("Неверный раздел отчёта.")
+        section, unit = _selection_pair(pair)
         if section == SKIP:
             continue
         candidate = candidates[item_id]
@@ -286,14 +313,18 @@ def _requested_rows(preview, selections):
 
 def _verify_source(preview):
     # A source may change while the user is reviewing the preview.
-    list_id, _, digest, _ = _source_snapshot(
+    list_id, period, digest, records = _source_snapshot(
         preview.source_path, preview.house_source_id, preview.year
     )
-    if str(list_id) != preview.work_list_id or digest != preview.source_digest:
+    if str(list_id) != preview.work_list_id or digest != preview.source_digest or period != preview.period:
         raise WorkListImportError(
             "Перечень в Ассистенте изменён после предварительного просмотра. "
             "Откройте импорт заново."
         )
+    flags = {item.item_id: item.already_imported for item in preview.items}
+    current = tuple(_candidate(item, flags.get(str(item["id"]), False)) for item in records)
+    if current != preview.items:
+        raise WorkListImportError("Данные предпросмотра не соответствуют перечню Ассистента.")
 
 
 def _verify_target(conn, preview):
@@ -410,7 +441,7 @@ def apply_selected(preview: Preview, selections: dict[str, tuple[str, str]]) -> 
         raise WorkListImportError("Невозможно создать защитную копию базы Отчётчика.")
 
     _verify_source(preview)
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         _verify_target(conn, preview)
         added_content, added_repair = _write_selected_rows(conn, preview, selected)

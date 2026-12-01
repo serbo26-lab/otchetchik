@@ -32,6 +32,7 @@ PERSON_FIELDS = (
 DATE_FIELDS = ("basis_date", "valid_from", "valid_to")
 
 UNSPECIFIED_LABEL = "Не указано"
+DELETE_ERROR_TITLE = "Не удалось удалить"
 
 
 def _normalize(values: dict, *, organization: bool) -> dict:
@@ -64,20 +65,36 @@ def list_signatories(*, company_id: int | None = None,
     result = db.named_rows(
         f"SELECT * FROM signatories WHERE {field}=? ORDER BY id", (ident,)
     )
-    items = []
-    for row in result:
+    return [_person_record(row) for row in result]
+
+
+def _read_person_data(row):
+    try:
         data = json.loads(row["data_json"])
-        items.append({
-            "id": row["id"],
-            "company_id": row["company_id"],
-            "house_id": row["house_id"],
-            "assistant_source_id": row["assistant_source_id"],
-            **{key: str(data.get(key) or "") for key in PERSON_FIELDS},
-        })
-    return items
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Повреждены реквизиты подписанта.") from exc
+    if not isinstance(data, dict):
+        raise ValueError("Повреждены реквизиты подписанта.")
+    return data
 
 
-def _validate_existing_signatory(conn, existing_id, company_id, house_id):
+def _person_record(row):
+    data = _read_person_data(row)
+    return {
+        "id": row["id"],
+        "company_id": row["company_id"],
+        "house_id": row["house_id"],
+        "assistant_source_id": row["assistant_source_id"],
+        **{key: str(data.get(key) or "") for key in PERSON_FIELDS},
+    }
+
+
+def _require_person_snapshot(row, expected):
+    if expected is not None and _person_record(row) != expected:
+        raise ValueError("Реквизиты подписанта изменились после открытия. Обновите список.")
+
+
+def _validate_existing_signatory(conn, existing_id, company_id, house_id, expected):
     if existing_id is not None:
         row = conn.execute(
             "SELECT * FROM signatories WHERE id=?", (existing_id,)
@@ -86,6 +103,7 @@ def _validate_existing_signatory(conn, existing_id, company_id, house_id):
             raise ValueError("Исходного подписанта Ассистента нельзя изменять здесь.")
         if row["company_id"] != company_id or row["house_id"] != house_id:
             raise ValueError("Подписант относится к другому дому или УО.")
+        _require_person_snapshot(row, expected)
 
 
 def _reject_duplicate_signatory(conn, existing_id, company_id, house_id, data):
@@ -96,7 +114,7 @@ def _reject_duplicate_signatory(conn, existing_id, company_id, house_id, data):
     ):
         if row["id"] == existing_id:
             continue
-        other = json.loads(row["data_json"])
+        other = _read_person_data(row)
         if (str(other.get("full_name") or "").casefold() ==
                 data["full_name"].casefold()
                 and str(other.get("valid_from") or "") == data["valid_from"]):
@@ -107,12 +125,13 @@ def _reject_duplicate_signatory(conn, existing_id, company_id, house_id, data):
 
 def save_local_signatory(values: dict, *, company_id: int | None = None,
                          house_id: int | None = None,
-                         existing_id: int | None = None) -> int:
+                         existing_id: int | None = None, expected=None) -> int:
     if (company_id is None) == (house_id is None):
         raise ValueError("Подписант должен относиться к одной УО или одному дому.")
     data = _normalize(values, organization=company_id is not None)
     with closing(db.connect()) as conn, conn:
-        _validate_existing_signatory(conn, existing_id, company_id, house_id)
+        conn.execute(db.BEGIN_IMMEDIATE_SQL)
+        _validate_existing_signatory(conn, existing_id, company_id, house_id, expected)
         _reject_duplicate_signatory(conn, existing_id, company_id, house_id, data)
         payload = json.dumps(data, ensure_ascii=False)
         if existing_id is not None:
@@ -132,18 +151,29 @@ def save_local_signatory(values: dict, *, company_id: int | None = None,
     return ident
 
 
+def _deletion_snapshot(conn, record_id, company_id, house_id):
+    row = conn.execute("SELECT * FROM signatories WHERE id=?", (record_id,)).fetchone()
+    if row is None or row["assistant_source_id"] is not None:
+        raise ValueError("Удалять исходные записи Ассистента нельзя.")
+    if row["company_id"] != company_id or row["house_id"] != house_id:
+        raise ValueError("Этот подписант относится к другому объекту.")
+    image = conn.execute("SELECT * FROM signatory_images WHERE person_id=?", (record_id,)).fetchone()
+    return dict(row), dict(image) if image else None
+
+
 def delete_local_signatory(record_id: int, *, company_id: int | None = None,
-                           house_id: int | None = None) -> None:
-    with closing(db.connect()) as conn, conn:
-        row = conn.execute("SELECT * FROM signatories WHERE id=?", (record_id,)).fetchone()
-        if row is None or row["assistant_source_id"] is not None:
-            raise ValueError("Удалять исходные записи Ассистента нельзя.")
-        if row["company_id"] != company_id or row["house_id"] != house_id:
-            raise ValueError("Этот подписант относится к другому объекту.")
+                           house_id: int | None = None, expected=None) -> None:
+    with closing(db.connect()) as conn:
+        conn.execute("BEGIN")
+        original = _deletion_snapshot(conn, record_id, company_id, house_id)
+        _require_person_snapshot(original[0], expected)
     if make_backup("before_delete_signatory") is None:
         raise RuntimeError("Не удалось создать резервную копию.")
-    db.execute("DELETE FROM signatories WHERE id=? AND assistant_source_id IS NULL",
-               (record_id,))
+    with closing(db.connect()) as conn, conn:
+        conn.execute(db.BEGIN_IMMEDIATE_SQL)
+        if _deletion_snapshot(conn, record_id, company_id, house_id) != original:
+            raise ValueError("Подписант или изображение изменились. Повторите удаление.")
+        conn.execute("DELETE FROM signatories WHERE id=?", (record_id,))
 
 
 def count_signatories(*, company_id: int | None = None,
@@ -402,11 +432,33 @@ class SignatoryListDialog(QDialog):
         person = self._selected()
         return not person or person["assistant_source_id"] is not None
 
+    def _image_target(self, kind):
+        person = self._selected()
+        if kind == "stamp":
+            return self.company_id
+        return person["id"] if person else None
+
+    def _expected_image(self, kind, target):
+        if kind == "stamp":
+            return signing_store.read_options(target)
+        return signing_store.read_signature(target)
+
+    def _require_image_target(self, kind, target):
+        if target is None or target != self._image_target(kind) or self._image_readonly(kind):
+            raise ValueError("Выбор подписанта изменился. Повторите операцию.")
+
     def _edit_image(self, kind):
-        saved = self._image_record(kind)
-        readonly = self._image_readonly(kind)
-        content, name = saved.get("content"), saved.get("name")
+        target = self._image_target(kind)
         try:
+            readonly = self._image_readonly(kind)
+            if target is None:
+                return
+            expected = self._expected_image(kind, target)
+            saved = expected if kind == "signature" else {
+                "content": expected["stamp"], "name": expected["stamp_name"],
+                "settings": expected["stamp_settings"],
+            }
+            content, name = saved.get("content"), saved.get("name")
             if not content:
                 if readonly:
                     return
@@ -420,33 +472,52 @@ class SignatoryListDialog(QDialog):
                 dialog.save_button.hide()
                 dialog.setWindowTitle(dialog.windowTitle() + " — просмотр, без сохранения")
             if dialog.exec() == QDialog.DialogCode.Accepted and not readonly:
+                self._require_image_target(kind, target)
                 if kind == "stamp":
-                    signing_store.save_options(self.company_id, stamp=dialog.content,
-                        stamp_name=dialog.name, stamp_settings=dialog.settings)
+                    signing_store.save_options(target, stamp=dialog.content,
+                        stamp_name=dialog.name, stamp_settings=dialog.settings, expected=expected)
                 else:
-                    signing_store.save_signature(self._selected()["id"], dialog.content,
-                                                 dialog.name, dialog.settings)
+                    signing_store.save_signature(target, dialog.content,
+                                                 dialog.name, dialog.settings, expected=expected)
                 self._update_image_actions()
         except (ValueError, OSError, sqlite3.DatabaseError) as exc:
             QMessageBox.warning(self, "Не удалось обработать изображение", str(exc))
 
     def _remove_image(self, kind):
-        if self._image_readonly(kind):
+        try:
+            if self._image_readonly(kind):
+                return
+            target = self._image_target(kind)
+            expected = self._expected_image(kind, target)
+        except (ValueError, OSError, sqlite3.DatabaseError) as exc:
+            QMessageBox.warning(self, DELETE_ERROR_TITLE, str(exc))
             return
         if QMessageBox.question(self, "Удаление изображения",
                                 "Удалить изображение для новых отчетов?",
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         try:
+            self._require_image_target(kind, target)
             if kind == "stamp":
-                signing_store.save_options(self.company_id, stamp=None)
+                signing_store.save_options(target, stamp=None, expected=expected)
             else:
-                signing_store.save_signature(self._selected()["id"], None)
+                signing_store.save_signature(target, None, expected=expected)
             self._update_image_actions()
         except (ValueError, sqlite3.DatabaseError) as exc:
-            QMessageBox.warning(self, "Не удалось удалить", str(exc))
+            QMessageBox.warning(self, DELETE_ERROR_TITLE, str(exc))
 
     def _update_image_actions(self):
+        try:
+            self._refresh_image_actions()
+        except (ValueError, OSError, sqlite3.DatabaseError) as exc:
+            self.signature_button.setEnabled(False)
+            self.remove_signature_button.setEnabled(False)
+            if self.organization:
+                self.stamp_button.setEnabled(False)
+                self.remove_stamp_button.setEnabled(False)
+            self.image_info.setText(f"Не удалось прочитать изображения: {exc}")
+
+    def _refresh_image_actions(self):
         record = self._selected()
         signature = bool(self._image_record("signature").get("content"))
         readonly = self._image_readonly("signature")
@@ -465,8 +536,9 @@ class SignatoryListDialog(QDialog):
         return {"company_id": self.company_id, "house_id": self.house_id}
 
     def refresh(self, selected_id=None):
+        records = list_signatories(**self._owner())
         self.list.clear()
-        self._records = list_signatories(**self._owner())
+        self._records = records
         target = -1
         for index, record in enumerate(self._records):
             name = record["full_name"]
@@ -509,7 +581,7 @@ class SignatoryListDialog(QDialog):
             persist=lambda values: save_local_signatory(values, **self._owner()),
         )
         if editor.exec() == QDialog.DialogCode.Accepted:
-            self.refresh(editor.saved_id)
+            self._refresh_after_change(editor.saved_id)
 
     def open_selected(self):
         record = self._selected()
@@ -520,11 +592,33 @@ class SignatoryListDialog(QDialog):
             record, organization=self.organization,
             readonly=readonly, parent=self,
             persist=None if readonly else lambda values: save_local_signatory(
-                values, existing_id=record["id"], **self._owner()
+                values, existing_id=record["id"], expected=record, **self._owner()
             ),
         )
         if editor.exec() == QDialog.DialogCode.Accepted and not readonly:
-            self.refresh(editor.saved_id)
+            self._refresh_after_change(editor.saved_id)
+
+    def _refresh_after_change(self, selected_id=None):
+        try:
+            self.refresh(selected_id)
+        except (ValueError, OSError, sqlite3.DatabaseError) as exc:
+            # Do not allow operations on a stale list after a committed write.
+            self._records = []
+            blocked = self.list.blockSignals(True)
+            try:
+                self.list.clear()
+            finally:
+                self.list.blockSignals(blocked)
+            for button in (self.edit_button, self.delete_button, self.signature_button,
+                           self.remove_signature_button):
+                button.setEnabled(False)
+            if self.organization:
+                self.stamp_button.setEnabled(False)
+                self.remove_stamp_button.setEnabled(False)
+                self.insert_images.setEnabled(False)
+            QMessageBox.warning(self, "Данные сохранены",
+                                f"Не удалось обновить список: {exc}. Откройте список заново.")
+
 
     def delete_selected(self):
         record = self._selected()
@@ -538,8 +632,10 @@ class SignatoryListDialog(QDialog):
         ) != QMessageBox.StandardButton.Yes:
             return
         try:
-            delete_local_signatory(record["id"], **self._owner())
+            if self._selected() != record:
+                raise ValueError("Выбор подписанта изменился. Повторите удаление.")
+            delete_local_signatory(record["id"], expected=record, **self._owner())
         except (sqlite3.DatabaseError, ValueError, OSError, RuntimeError) as exc:
-            QMessageBox.warning(self, "Не удалось удалить", str(exc))
+            QMessageBox.warning(self, DELETE_ERROR_TITLE, str(exc))
             return
-        self.refresh()
+        self._refresh_after_change()

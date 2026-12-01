@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -12,7 +13,7 @@ from PySide6.QtWidgets import (
 from . import db
 from .db import connect
 from .paths import make_backup
-from .utils import to_float
+from .utils import record_id, to_float
 from .ui_components import ContentCard, action_panel, table_card, fit_table_columns
 from .ui_editors import (
     BaseTab, EditorConflictError, ClickComboBox, CopyPasteTable, EditableComboDelegate,
@@ -144,7 +145,7 @@ class CategoriesTab(BaseTab):
         self._loaded_subcategory_ids = set()
         snapshot = None
         if next_id is not None:
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute("BEGIN")
                 snapshot = _category_snapshot(conn, next_id)
         self.current_id = next_id if snapshot is not None else None
@@ -169,19 +170,11 @@ class CategoriesTab(BaseTab):
         self._remember_form_state()
 
     def add_category(self):
-        if self.current_id and self.save() is False:
+        if self.current_id and self.save(refresh_after=False) is False:
             return
-        cid = db.execute(
-            "INSERT INTO work_categories(name, section, unit) VALUES(?,?,?)",
-            ("Новая категория", "", ""),
-        )
-        self.current_id = cid
-        self.refresh()
-        for i in range(self.list.count()):
-            if self.list.item(i).data(Qt.UserRole) == cid:
-                self.list.setCurrentRow(i); break
-        self.name.setFocus()
-        self.name.selectAll()
+        self._create_and_select(
+            lambda: db.execute("INSERT INTO work_categories(name, section, unit) VALUES(?,?,?)",
+                               ("Новая категория", "", "")), self.name)
 
     def delete_category(self):
         category_id = self.current_id
@@ -190,12 +183,12 @@ class CategoriesTab(BaseTab):
             return
         if QMessageBox.question(self, DELETE_QUESTION, "Удалить категорию и ее подкатегории? Справочник работ не будет удален.") == QMessageBox.Yes:
             try:
-                with connect() as conn:
+                with closing(connect()) as conn, conn:
                     conn.execute("BEGIN")
                     self._check_subcategory_context(conn, category_id, expected)
                 if make_backup("before_category_deletion") is None:
                     raise RuntimeError("Не удалось создать резервную копию.")
-                with connect() as conn:
+                with closing(connect()) as conn, conn:
                     conn.execute(db.BEGIN_IMMEDIATE_SQL)
                     self._check_subcategory_context(conn, category_id, expected)
                     conn.execute("UPDATE work_categories SET is_active=0 WHERE id=? OR parent_id=?", (category_id, category_id))
@@ -209,7 +202,7 @@ class CategoriesTab(BaseTab):
             self._loaded_subcategory_ids = set()
             self.update_form_state()
             self._remember_form_state()
-            self.refresh()
+            self._refresh_committed_form()
 
     def add_subcategory(self):
         if not self.current_id:
@@ -231,7 +224,7 @@ class CategoriesTab(BaseTab):
                 )
             raw_id = self.sub_table.value(index, 0)
             if raw_id:
-                row_id = int(raw_id)
+                row_id = record_id(raw_id)
                 if row_id not in self._loaded_subcategory_ids or row_id in remaining:
                     raise ValueError("Состав подкатегорий содержит чужой или повторяющийся ID. Запись отменена.")
                 remaining.add(row_id)
@@ -300,7 +293,7 @@ class CategoriesTab(BaseTab):
             if self._loaded_subcategory_ids - remaining:
                 if make_backup("before_subcategory_deletion") is None:
                     raise RuntimeError("Не удалось создать резервную копию перед удалением подкатегорий.")
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute(db.BEGIN_IMMEDIATE_SQL)
                 self._check_subcategory_context(conn, self.current_id, self._loaded_category_snapshot)
                 conn.execute(
@@ -319,7 +312,7 @@ class CategoriesTab(BaseTab):
         self._remember_form_state()
         self.msg("Категории сохранены")
         if refresh_after:
-            self.refresh()
+            self._refresh_committed_form()
 
 
 class WorksTab(BaseTab):
@@ -331,7 +324,8 @@ class WorksTab(BaseTab):
         top = QHBoxLayout()
         top.addWidget(selectable_label("Категория:"))
         self.category_combo = ClickComboBox()
-        self.category_combo.currentIndexChanged.connect(self.reload_subcategory_combo)
+        self._selected_category_id = None
+        self.category_combo.currentIndexChanged.connect(self._on_category_changed)
         top.addWidget(self.category_combo, 1)
         top.addWidget(selectable_label("Подкатегория:"))
         self.subcategory_combo = ClickComboBox()
@@ -390,30 +384,55 @@ class WorksTab(BaseTab):
         vals = [r["name"] for r in db.rows("SELECT DISTINCT name FROM work_categories WHERE parent_id IS NOT NULL AND is_active=1 AND TRIM(name)<>'' ORDER BY name")]
         return distinct_texts("work_items", "subgroup_name", vals)
 
+    @staticmethod
+    def _replace_choices(combo, records, old_data, old_text):
+        blocked = combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItem(NOT_SELECTED, None)
+            for record in records:
+                combo.addItem(record["name"], record["id"])
+            restore_combo_selection(combo, old_data, old_text)
+        finally:
+            combo.blockSignals(blocked)
+
+    @staticmethod
+    def _subcategory_records(cid):
+        return db.rows("SELECT * FROM work_categories WHERE parent_id=? AND is_active=1 ORDER BY name",
+                       (cid,)) if cid else []
+
     def reload_category_combo(self):
-        old_data = self.category_combo.currentData(); old_text = self.category_combo.currentText()
-        self.category_combo.blockSignals(True)
-        self.category_combo.clear(); self.category_combo.addItem(NOT_SELECTED, None)
-        for r in db.named_rows("SELECT * FROM work_categories WHERE parent_id IS NULL AND is_active=1 ORDER BY name"):
-            self.category_combo.addItem(r["name"], r["id"])
-        restore_combo_selection(self.category_combo, old_data, old_text)
-        self.category_combo.blockSignals(False)
-        self.reload_subcategory_combo()
+        old_data = self.category_combo.currentData()
+        old_text = self.category_combo.currentText()
+        records = db.named_rows("SELECT * FROM work_categories WHERE parent_id IS NULL AND is_active=1 ORDER BY name")
+        selected = old_data if any(r["id"] == old_data for r in records) else None
+        children = self._subcategory_records(selected)
+        self._replace_choices(self.category_combo, records, old_data, old_text)
+        self._replace_choices(self.subcategory_combo, children,
+                              self.subcategory_combo.currentData(), self.subcategory_combo.currentText())
+        self._update_category_action()
+
+    def _on_category_changed(self, *_args):
+        try:
+            self.reload_subcategory_combo()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            blocked = self.category_combo.blockSignals(True)
+            try:
+                self.category_combo.setCurrentIndex(self.category_combo.findData(self._selected_category_id))
+            finally:
+                self.category_combo.blockSignals(blocked)
+            self._handle_save_error("Не удалось загрузить подкатегории", exc)
 
     def reload_subcategory_combo(self):
-        old_data = self.subcategory_combo.currentData(); old_text = self.subcategory_combo.currentText()
-        self.subcategory_combo.blockSignals(True)
-        self.subcategory_combo.clear(); self.subcategory_combo.addItem(NOT_SELECTED, None)
-        cid = self.category_combo.currentData()
-        if cid:
-            data = db.rows("SELECT * FROM work_categories WHERE parent_id=? AND is_active=1 ORDER BY name", (cid,))
-        else:
-            data = []
-        for r in data:
-            self.subcategory_combo.addItem(r["name"], r["id"])
-        restore_combo_selection(self.subcategory_combo, old_data, old_text)
-        self.subcategory_combo.blockSignals(False)
-        selected = self.category_combo.currentData() is not None
+        old_data = self.subcategory_combo.currentData()
+        old_text = self.subcategory_combo.currentText()
+        data = self._subcategory_records(self.category_combo.currentData())
+        self._replace_choices(self.subcategory_combo, data, old_data, old_text)
+        self._update_category_action()
+
+    def _update_category_action(self):
+        self._selected_category_id = self.category_combo.currentData()
+        selected = self._selected_category_id is not None
         self.add_from_category_button.setEnabled(selected)
         self.add_from_category_button.setToolTip(
             "Добавить работу с параметрами выбранной категории."
@@ -442,6 +461,9 @@ class WorksTab(BaseTab):
         records = db.named_rows(
             "SELECT * FROM work_items WHERE is_active=1 ORDER BY group_name, subgroup_name, category, name"
         )
+        self._populate_work_records(records)
+
+    def _populate_work_records(self, records):
         self.table.setRowCount(0)
         for r in records:
             row = self.table.rowCount(); self.table.insertRow(row)
@@ -471,8 +493,12 @@ class WorksTab(BaseTab):
         if not cid:
             self.msg("Выберите категорию или добавьте работу вручную.")
             return
-        cat = db.row(CATEGORY_BY_ID_SQL, (cid,)) if cid else None
-        sub = db.row(CATEGORY_BY_ID_SQL, (sid,)) if sid else None
+        try:
+            cat = db.row(CATEGORY_BY_ID_SQL, (cid,))
+            sub = db.row(CATEGORY_BY_ID_SQL, (sid,)) if sid else None
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            QMessageBox.warning(self, "Категория недоступна", str(exc))
+            return
         source = sub or cat
         if not source or not cat or not cat["is_active"] or (sid and (
                 not sub or not sub["is_active"] or sub["parent_id"] != cid)):
@@ -574,7 +600,7 @@ class WorksTab(BaseTab):
             if self._loaded_work_records.keys() - visible_ids:
                 if make_backup("before_work_deletion") is None:
                     raise RuntimeError("Не удалось создать резервную копию справочника перед удалением.")
-            with connect() as conn:
+            with closing(connect()) as conn, conn:
                 conn.execute(db.BEGIN_IMMEDIATE_SQL)
                 current = {int(row["id"]): dict(row) for row in conn.execute(
                     "SELECT * FROM work_items WHERE is_active=1"
@@ -584,13 +610,16 @@ class WorksTab(BaseTab):
                         "Справочник изменился после открытия. Запись отменена, введенные данные сохранены в форме."
                     )
                 self._save_work_rows(conn)
+                records = [dict(row) for row in conn.execute(
+                    "SELECT * FROM work_items WHERE is_active=1 ORDER BY group_name, subgroup_name, category, name"
+                )]
                 conn.commit()
         except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
             return self._handle_save_error("Справочник не сохранен", exc)
         # Reconcile generated IDs and the in-memory snapshot even when the
         # caller requested no refresh. Otherwise newly added rows could be
         # inserted twice on a subsequent edit/save.
-        self.refresh()
+        self._populate_work_records(records)
         self.msg("Справочник сохранен")
         # Preserve the existing implicit None success result: callers and
         # historical UI tests depend on that contract.

@@ -1,6 +1,8 @@
 """Work-list transfer tests: synthetic data only, never production SQLite."""
 from __future__ import annotations
 
+from dataclasses import replace
+from decimal import Decimal
 import hashlib
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -114,6 +116,22 @@ class WorkListTransferTests(unittest.TestCase):
         self.assertEqual(str(first.plan_cost), "3000.00")
         self.assertEqual(preview.items[2].unit, "")
         self.assertTrue(preview.items[3].problem)
+        self.assertFalse(self._backups())
+
+    def test_tampered_preview_amount_cannot_be_imported(self):
+        preview = read_preview(self.report_id)
+        altered = replace(preview.items[0], plan_cost=Decimal("999999"))
+        tampered = replace(preview, items=(altered, *preview.items[1:]))
+        with self.assertRaisesRegex(WorkListImportError, "предпросмотра"):
+            apply_selected(tampered, {"item-content": (CONTENT, "м²")})
+        self.assertFalse(self._backups())
+        self.assertFalse(db.rows("SELECT id FROM report_content_items WHERE report_id=?", (self.report_id,)))
+
+    def test_blank_source_identifier_blocks_import(self):
+        with sqlite3.connect(self.source) as conn:
+            conn.execute("UPDATE work_list_items SET id='' WHERE id='item-content'")
+        with self.assertRaisesRegex(WorkListImportError, "идентификаторы"):
+            read_preview(self.report_id)
         self.assertFalse(self._backups())
 
     def test_explicit_sections_never_invent_performed_work(self):
@@ -543,6 +561,48 @@ class WorkListTransferTests(unittest.TestCase):
             dialog.close()
             dialog.deleteLater()
             self.application.processEvents()
+
+
+    def test_bulk_selection_button_requires_confirmation(self):
+        dialog = AssistantWorkListDialog(self.report_id)
+        self.addCleanup(dialog.close)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            dialog.select_content.click()
+        self.assertFalse(dialog.apply_button.isEnabled())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            dialog.select_content.click()
+        self.assertEqual([choice.currentData() for choice in dialog.choices],
+                         [CONTENT, CONTENT, SKIP, SKIP])
+        self.assertTrue(dialog.apply_button.isEnabled())
+
+    def test_report_page_import_reloads_actual_rows_after_commit(self):
+        window = MainWindow()
+        self.addCleanup(window.close)
+        page = window.reports_tab
+        company = db.row("SELECT company_id FROM reports WHERE id=?", (self.report_id,))[0]
+        house = db.row("SELECT house_id FROM reports WHERE id=?", (self.report_id,))[0]
+        page.reload_filters()
+        page.company_filter.setCurrentIndex(page.company_filter.findData(company))
+        page.house_filter.setCurrentIndex(page.house_filter.findData(house))
+        page.year_filter.setValue(2025)
+        page.refresh()
+        self.assertEqual(page.current_id, self.report_id)
+        page.notes.setPlainText("Учебное изменение до переноса")
+
+        def transfer(dialog):
+            dialog.choices[0].setCurrentIndex(dialog.choices[0].findData(CONTENT))
+            with patch.object(QMessageBox, "information"):
+                dialog.apply_button.click()
+            return dialog.result()
+
+        with patch.object(AssistantWorkListDialog, "exec", new=transfer):
+            page.import_assistant_work_list()
+        self.assertEqual(page.content_table.rowCount(), 1)
+        self.assertEqual(float(page.content_table.value(0, 6).replace(" ", "").replace(",", ".")), 3000)
+        self.assertEqual(page.notes.toPlainText(), "Учебное изменение до переноса")
+        self.assertFalse(page._dirty_report)
+        self.assertEqual(db.row("SELECT plan_cost FROM report_content_items WHERE report_id=?",
+                                (self.report_id,))[0], 3000)
 
 
 if __name__ == "__main__":
