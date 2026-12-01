@@ -310,6 +310,10 @@ class MainWindow(QMainWindow):
             self.set_save_status("error", "Локально: ошибка загрузки")
             self.statusBar().showMessage(f"Не удалось обновить вкладку: {exc}", 8000)
         self.refresh_context()
+        # The outer scroll area is shared by every page. Never inherit a
+        # different page\'s offset when changing sections.
+        self.workspace_scroll.verticalScrollBar().setValue(0)
+        self.workspace_scroll.horizontalScrollBar().setValue(0)
         if (isinstance(current, ReportsTab) and current.current_id
                 and not current._dirty_report
                 and self.page_header.save_status.property("state") != "error"):
