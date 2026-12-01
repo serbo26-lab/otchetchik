@@ -248,6 +248,7 @@ class ReportsTab(BaseTab):
         self.house_filter = ClickComboBox(); self.house_filter.currentIndexChanged.connect(self._on_report_filter_changed)
         self.year_filter = SafeSpinBox(); self.year_filter.setRange(2000, 2100); self.year_filter.setValue(2026); self.year_filter.valueChanged.connect(self._on_report_filter_changed)
         context_card = ContentCard("1. Выберите УО, дом и отчетный год")
+        self._report_context_card = context_card
         choices = QFormLayout()
         choices.addRow(selectable_label("УО"), self.company_filter)
         choices.addRow(selectable_label("Дом"), self.house_filter)
@@ -264,14 +265,14 @@ class ReportsTab(BaseTab):
         reports_card.add_widget(action_panel(CREATE_TITLE, self.create_report_btn,
                                              primary=self.create_report_btn))
         reports_card.add_widget(self.list, 1)
-        left_l.addWidget(reports_card)
+        left_l.addWidget(reports_card, 1)
         self.delete_report_btn = QPushButton("Удалить выбранный отчет")
         self.delete_report_btn.clicked.connect(self.delete_report)
         left_l.addWidget(action_panel("Удаление отчета", self.delete_report_btn, purpose="danger"))
-        left_l.addStretch(1)
         splitter.addWidget(left)
 
         right = QWidget(); right_l = QVBoxLayout(right)
+        self._report_right_layout = right_l
         self.report_workflow_caption = selectable_label(
             "3. Заполнение разделов → 4. Проверка отчета → 5. Выгрузка документов"
         )
@@ -310,15 +311,30 @@ class ReportsTab(BaseTab):
         self.save_button.clicked.connect(self.save_manually)
         self.save_panel = action_panel("Сохранение выбранного отчета", self.save_button,
                                        primary=self.save_button)
-        # Keep the action beside the report selector, not above the inner
-        # report scroll area: adding a second header there clips the editor
-        # in a compact window.
         context_card.add_widget(self.save_panel)
+        self._report_compact = False
         splitter.addWidget(right)
         splitter.setSizes([300, 1000])
         self._connect_autosave_signals()
         self.reload_filters()
         self._update_report_actions()
+
+    def set_compact_layout(self, compact: bool):
+        if self._report_compact == compact:
+            return
+        self._report_compact = compact
+        # Preserve the original stacked editor's sizing and nested scroll
+        # behavior on small windows. In the side-by-side layout, expose the
+        # save action above the selector and keep the list short.
+        if compact:
+            self._report_context_card.body.removeWidget(self.save_panel)
+            self._report_right_layout.addWidget(self.save_panel)
+            self.list.setMaximumHeight(16777215)
+        else:
+            self._report_right_layout.removeWidget(self.save_panel)
+            self._report_context_card.add_widget(self.save_panel)
+            self.list.setMaximumHeight(240)
+        self.save_panel.setVisible(bool(self.current_id))
 
     def _update_report_actions(self):
         has_report = bool(self.current_id)
