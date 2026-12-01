@@ -93,18 +93,20 @@ class CompaniesTab(BaseTab):
         left_l = QVBoxLayout(left)
         selector = ContentCard("1. Выбор организации", "Добавьте УО или выберите ее из перечня.")
         self.list = QListWidget()
+        self.list.setMaximumHeight(240)
         self.list.currentItemChanged.connect(self._load_current)
-        selector.add_widget(self.list, 1)
         self.add_button = QPushButton("Добавить организацию")
         self.add_button.clicked.connect(self.add_company)
         selector.add_widget(action_panel(CREATE_TITLE, self.add_button, primary=self.add_button))
-        left_l.addWidget(selector, 1)
+        selector.add_widget(self.list, 1)
+        left_l.addWidget(selector)
         self.delete_button = QPushButton("Удалить организацию")
         self.delete_button.clicked.connect(self.delete_company)
         self.delete_hint = selectable_label("")
         self.delete_hint.setObjectName("CardSubtitle")
         left_l.addWidget(self.delete_hint)
         left_l.addWidget(action_panel("Удаление выбранной УО", self.delete_button, purpose="danger"))
+        left_l.addStretch(1)
         splitter.addWidget(left)
 
         formw = QWidget()
@@ -165,7 +167,7 @@ class CompaniesTab(BaseTab):
 
         self.save_button = QPushButton("Сохранить организацию")
         self.save_button.clicked.connect(self.save_manually)
-        form_layout.addWidget(action_panel("Сохранение сведений", self.save_button, primary=self.save_button))
+        form_layout.insertWidget(0, action_panel("Сохранение сведений", self.save_button, primary=self.save_button))
         form_layout.addStretch()
         self.editor_stack = empty_record_editor(
             formw, "Управляющая организация не выбрана",
@@ -370,18 +372,20 @@ class HousesTab(BaseTab):
         left_l.addWidget(organization)
         houses = ContentCard("2. Перечень домов", "Сначала выберите УО, затем дом.")
         self.list = QListWidget()
+        self.list.setMaximumHeight(240)
         self.list.currentItemChanged.connect(self._load_current)
-        houses.add_widget(self.list, 1)
         self.add_button = QPushButton("Добавить дом")
         self.add_button.clicked.connect(self.add_house)
         houses.add_widget(action_panel(CREATE_TITLE, self.add_button, primary=self.add_button))
-        left_l.addWidget(houses, 1)
+        houses.add_widget(self.list, 1)
+        left_l.addWidget(houses)
         self.delete_button = QPushButton("Удалить дом")
         self.delete_button.clicked.connect(self.delete_house)
         self.delete_hint = selectable_label("")
         self.delete_hint.setObjectName("CardSubtitle")
         left_l.addWidget(self.delete_hint)
         left_l.addWidget(action_panel("Удаление выбранного дома", self.delete_button, purpose="danger"))
+        left_l.addStretch(1)
         splitter.addWidget(left)
 
         formw = QWidget(); form_l = QVBoxLayout(formw)
@@ -489,7 +493,7 @@ class HousesTab(BaseTab):
         form_l.addWidget(other)
 
         self.save_button = QPushButton("Сохранить дом"); self.save_button.clicked.connect(self.save_manually)
-        form_l.addWidget(action_panel("Сохранение карточки", self.save_button, primary=self.save_button))
+        form_l.insertWidget(0, action_panel("Сохранение карточки", self.save_button, primary=self.save_button))
         form_l.addStretch(1)
         self.editor_stack = empty_record_editor(
             formw, "Дом не выбран",
