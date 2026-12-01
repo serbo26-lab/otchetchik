@@ -55,7 +55,9 @@ class ReviewRefactoringTests(unittest.TestCase):
         bundle = {
             "report": {"id": 1, "year": 2025, "company_id": 1,
                        "period_start": "2025-01-01", "period_end": "2025-12-31",
-                       "publish_date": "2026-01-01", "management_cost": 0},
+                       "publish_date": "2026-01-01", "management_cost": 0,
+                       "repair_start_balance": 0, "repair_accrual": 1,
+                       "repair_work_cost": 1, "repair_end_balance": 0},
             "company": {"name": "Synthetic company", "ogrn_inn": "synthetic",
                         "reception_address": "Synthetic office",
                         "report_person": "Synthetic representative",
