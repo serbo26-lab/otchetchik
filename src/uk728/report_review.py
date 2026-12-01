@@ -245,6 +245,34 @@ def _check_content_products(bundle, warnings):
                 )
 
 
+def _check_repair(bundle, report, warnings):
+    """Report inconsistencies without replacing manually entered balances."""
+    fields = ("repair_start_balance", "repair_accrual", "repair_work_cost", "repair_end_balance")
+    if not _valid_numbers(report, fields):
+        return  # The numeric check already reports invalid fields.
+    opening, accrued, cost, closing = (_number(report.get(field)) for field in fields)
+    rows = bundle.get("repair") or []
+    if all(_valid_numbers(row, ("cost",)) for row in rows):
+        try:
+            rows_total = finite_total(row.get("cost") for row in rows)
+        except ValueError:
+            pass  # The totals check already reports an invalid sum.
+        else:
+            if abs(rows_total - cost) > 0.01:
+                warnings.append(
+                    "Текущий ремонт: стоимость выполненных работ в общих показателях "
+                    "раздела 2 отличается от итога таблицы работ. "
+                    "Сверьте обе суммы перед выгрузкой."
+                )
+    expected = opening + accrued - cost
+    if not isfinite(expected) or abs(expected - closing) > 0.01:
+        warnings.append(
+            "Текущий ремонт: остаток на конец периода не соответствует "
+            "расчету «остаток на начало + начислено − стоимость работ». "
+            "Проверьте сальдо перед выгрузкой."
+        )
+
+
 def _check_management(bundle, report, counts, warnings):
     management_total = _number(report.get("management_cost"))
     if counts["management"]:
@@ -277,6 +305,7 @@ def inspect_report(bundle: dict[str, Any]) -> dict[str, Any]:
     counts = _check_sections(bundle, errors, warnings)
     _check_imported_work(bundle, warnings)
     _check_content_products(bundle, warnings)
+    _check_repair(bundle, report, warnings)
     _check_management(bundle, report, counts, warnings)
     try:
         verify_snapshot(bundle)
