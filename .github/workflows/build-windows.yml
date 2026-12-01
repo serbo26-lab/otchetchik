@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - dev/v1.6.106
   pull_request:
     branches:
       - main
@@ -188,7 +187,7 @@ jobs:
           retention-days: 14
 
       - name: Publish single EXE to Dev Build
-        if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/dev/v1.6.106')
+        if: github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
