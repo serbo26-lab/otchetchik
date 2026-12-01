@@ -63,6 +63,13 @@ APP_TITLE = "Отчетность УК по приказу № 728/пр"
 NEXT_REPORTS_TEXT = "Далее: отчеты →"
 
 
+class WorkspaceScrollArea(QScrollArea):
+    """Leave a small visible gutter when scrolling a control into view."""
+
+    def ensureWidgetVisible(self, child, xmargin=50, ymargin=50):
+        super().ensureWidgetVisible(child, max(12, xmargin), max(12, ymargin))
+
+
 class MainWindow(QMainWindow):
     """Navigation shell; pages retain their own data, calculations and exports."""
 
@@ -97,7 +104,7 @@ class MainWindow(QMainWindow):
         self.tabs = QStackedWidget()
         self.tabs.setMinimumSize(0, 0)
         workspace_layout.addWidget(self.tabs, 1)
-        self.workspace_scroll = QScrollArea(self)
+        self.workspace_scroll = WorkspaceScrollArea(self)
         self.workspace_scroll.setObjectName("WorkspaceScroll")
         self.workspace_scroll.setWidgetResizable(True)
         self.workspace_scroll.setFrameShape(QFrame.Shape.NoFrame)
