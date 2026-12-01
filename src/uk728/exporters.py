@@ -526,7 +526,7 @@ def export_pdf(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.platypus import CondPageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     bundle = _export_bundle(report_id, bundle)
     font_name = _pdf_font()
@@ -540,7 +540,9 @@ def export_pdf(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
     styles = getSampleStyleSheet()
     normal = ParagraphStyle("NormalRU", parent=styles["Normal"], fontName=font_name, fontSize=8.5, leading=10, alignment=TA_LEFT)
     title = ParagraphStyle("TitleRU", parent=normal, fontName=font_name, fontSize=12, leading=14, alignment=TA_CENTER, spaceAfter=4)
-    section = ParagraphStyle("SectionRU", parent=normal, fontName=font_name, fontSize=9, leading=11, spaceBefore=6, spaceAfter=4)
+    section = ParagraphStyle("SectionRU", parent=normal, fontName=font_name, fontSize=9, leading=11, spaceBefore=6, spaceAfter=4, keepWithNext=True)
+    header = ParagraphStyle("HeaderRU", parent=normal, fontSize=8, leading=9.5,
+                            splitLongWords=False, embeddedHyphenation=1)
 
     elems = []
     def paragraph(txt, st=normal):
@@ -551,41 +553,53 @@ def export_pdf(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
         elems.append(paragraph(line, title))
     elems += [paragraph(company.get("name", ""), title), paragraph(f"Адрес приема населения: {company.get('reception_address','')}", normal), paragraph(f"ОГРН/ИНН: {company.get('ogrn_inn','')}", normal), paragraph(f"Лицо, уполномоченное давать разъяснения: {company.get('report_person','')}", normal), paragraph(str(company.get("report_contact", "")), normal), paragraph(_area_line(house), normal), paragraph(f"Дата размещения отчета: {format_date(report.get('publish_date')) or '________________'}", normal), Spacer(1, 4)]
 
-    def add_table(headers, data, col_widths=None):
+    def add_table(headers, data, col_widths, intro):
         # The default Platypus frame adds 6 pt padding on both sides.
-        widths = _fit_pdf_columns(col_widths, doc.width - 12) if col_widths else None
+        available = doc.width - 12
+        widths = _fit_pdf_columns(col_widths, available)
         header_rows, spans = _header_layout(headers)
         spans += _total_span(headers, data, len(header_rows))
-        table = Table([[paragraph(x) for x in row] for row in header_rows + data],
-                      colWidths=widths, repeatRows=len(header_rows), splitInRow=1)
+        cells = [[paragraph(x, header) for x in row] for row in header_rows]
+        cells += [[paragraph(x) for x in row] for row in data]
+        table = Table(cells, colWidths=widths, repeatRows=len(header_rows), splitInRow=1)
         table.setStyle(TableStyle([
             ("GRID", (0, 0), (-1, -1), 0.4, colors.black),
             ("BACKGROUND", (0, 0), (-1, len(header_rows)-1), colors.HexColor("#e9eef7")),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("FONTNAME", (0, 0), (-1, -1), font_name),
+            ("LEFTPADDING", (0, 0), (-1, len(header_rows)-1), 3),
+            ("RIGHTPADDING", (0, 0), (-1, len(header_rows)-1), 3),
             *[("SPAN", (c1, r1), (c2, r2)) for r1, c1, r2, c2 in spans],
         ]))
+        # Reserve room for the section introduction, repeated headers and at
+        # least the first data row. Long tables remain splittable across pages.
+        table.wrap(available, doc.height)
+        required = sum(table._rowHeights[:len(header_rows) + 1])
+        required += sum(p.wrap(available, doc.height)[1] + p.getSpaceBefore() + p.getSpaceAfter()
+                        for p in intro)
+        elems.append(CondPageBreak(min(required, doc.height - 12)))
+        elems.extend(intro)
         elems.extend([table, Spacer(1, 5)])
 
-    elems.append(paragraph(CONTENT_HEADING, section))
-    add_table(CONTENT_HEADERS, _content_rows(bundle), [10*mm, 54*mm, 13*mm, 20*mm, 20*mm, 24*mm, 20*mm, 25*mm])
+    add_table(CONTENT_HEADERS, _content_rows(bundle), [9*mm, 43*mm, 21*mm, 21*mm, 20*mm, 23*mm, 20*mm, 25*mm],
+              [paragraph(CONTENT_HEADING, section)])
 
-    elems.extend([
+    repair_intro = [
         paragraph(REPAIR_HEADING, section),
         paragraph(f"Остаток (перерасход, сальдо) на 1 января отчетного периода: {balance_text(report.get('repair_start_balance'))}"),
         paragraph(_repair_accrual_line(report)),
         paragraph(f"Стоимость работ по текущему ремонту, выполненных за отчетный период: {money(report.get('repair_work_cost'))} руб."),
         paragraph(f"Остаток (перерасход, сальдо) на 31 декабря отчетного периода: {balance_text(report.get('repair_end_balance'))}"),
-    ])
-    add_table(REPAIR_HEADERS, _repair_rows(bundle), [10*mm, 48*mm, 34*mm, 24*mm, 28*mm, 42*mm])
+    ]
+    add_table(REPAIR_HEADERS, _repair_rows(bundle), [10*mm, 48*mm, 34*mm, 24*mm, 28*mm, 42*mm], repair_intro)
 
     elems.extend([paragraph(MANAGEMENT_HEADING, section), paragraph(f"{money(_management_cost(bundle))} руб.")])
 
-    elems.append(paragraph(CLAIMS_HEADING, section))
-    add_table(CLAIMS_HEADERS, [_claims_row(bundle)], [12*mm, 50*mm, 74*mm, 50*mm])
+    add_table(CLAIMS_HEADERS, [_claims_row(bundle)], [12*mm, 50*mm, 74*mm, 50*mm],
+              [paragraph(CLAIMS_HEADING, section)])
 
-    elems.append(paragraph(FINANCIAL_HEADING, section))
-    add_table(FINANCIAL_HEADERS, _financial_table_rows(bundle), [10*mm, 62*mm, 30*mm, 28*mm, 28*mm, 28*mm])
+    add_table(FINANCIAL_HEADERS, _financial_table_rows(bundle), [10*mm, 62*mm, 30*mm, 28*mm, 28*mm, 28*mm],
+              [paragraph(FINANCIAL_HEADING, section)])
     append_pdf(elems, bundle, paragraph)
     with _new_export_path(out_path) as target:
         doc.filename = str(target)

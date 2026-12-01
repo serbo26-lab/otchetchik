@@ -17,7 +17,7 @@ from . import db
 from .db import connect
 from .exporters import export_docx, export_pdf, export_xlsx
 from .paths import make_backup
-from .utils import finite_total, full_year_period, iso_date, money, record_id, to_float
+from .utils import finite_total, full_year_period, iso_date, management_period, money, record_id, to_float
 from .ui_shell import ActionFlowLayout
 from .report_storage import sync_report_rows
 from .template_storage import read_template_snapshot, template_item_cost
@@ -134,8 +134,8 @@ class CreateReportDialog(QDialog):
             layout.addWidget(selectable_label(context))
         form = QFormLayout()
         self.year = SafeSpinBox(); self.year.setRange(2000, 2100); self.year.setValue(int(default_year or 2026))
-        self._management_start = iso_date(management_start)
-        self._management_end = iso_date(management_end)
+        self._management_start = management_start
+        self._management_end = management_end
         self.year.valueChanged.connect(self.fill_management_period)
         self.period_start = QLineEdit(); self.period_end = QLineEdit()
         self.period_start.setPlaceholderText(DATE_FORMAT_HINT)
@@ -191,10 +191,8 @@ class CreateReportDialog(QDialog):
         super().accept()
 
     def fill_management_period(self) -> None:
-        year_start, year_end = full_year_period(int(self.year.value()))
-        start = max(year_start, self._management_start or year_start)
-        end = min(year_end, self._management_end or year_end)
-        if start > end:
+        period = management_period(int(self.year.value()), self._management_start, self._management_end)
+        if period is None:
             # Do not silently suggest a full year outside the known dates.
             self.period_start.clear()
             self.period_end.clear()
@@ -202,12 +200,13 @@ class CreateReportDialog(QDialog):
             self._update_period_state()
             self.period_hint.setText(
                 "Указанный в карточке дома период управления не пересекается "
-                "с отчетным годом. Укажите даты вручную после проверки."
+                "с отчетным годом или содержит некорректные даты. Укажите даты вручную после проверки."
             )
             return
+        start, end, show_period = period
         self.period_start.setText(start)
         self.period_end.setText(end)
-        self.show_period.setChecked((start, end) != (year_start, year_end))
+        self.show_period.setChecked(show_period)
         self._update_period_state()
 
     def fill_full_year(self) -> None:
@@ -257,6 +256,9 @@ class ReportsTab(BaseTab):
         left_l.addWidget(context_card)
         reports_card = ContentCard("2. Выберите или создайте отчет",
                                    "Для одного дома могут существовать отчеты за разные периоды.")
+        self._report_list_card = reports_card
+        self._report_left_layout = left_l
+        reports_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self.list = QListWidget()
         self.list.setMaximumHeight(240)
         self.list.currentItemChanged.connect(self._load_current)
@@ -265,10 +267,11 @@ class ReportsTab(BaseTab):
         reports_card.add_widget(action_panel(CREATE_TITLE, self.create_report_btn,
                                              primary=self.create_report_btn))
         reports_card.add_widget(self.list, 1)
-        left_l.addWidget(reports_card, 1)
+        left_l.addWidget(reports_card)
         self.delete_report_btn = QPushButton("Удалить выбранный отчет")
         self.delete_report_btn.clicked.connect(self.delete_report)
         left_l.addWidget(action_panel("Удаление отчета", self.delete_report_btn, purpose="danger"))
+        left_l.addStretch(1)
         splitter.addWidget(left)
 
         right = QWidget(); right_l = QVBoxLayout(right)
@@ -330,10 +333,16 @@ class ReportsTab(BaseTab):
             self._report_context_card.body.removeWidget(self.save_panel)
             self._report_right_layout.addWidget(self.save_panel)
             self.list.setMaximumHeight(16777215)
+            self._report_list_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+            self._report_left_layout.setStretch(1, 1)
+            self._report_left_layout.setStretch(self._report_left_layout.count() - 1, 0)
         else:
             self._report_right_layout.removeWidget(self.save_panel)
             self._report_context_card.add_widget(self.save_panel)
             self.list.setMaximumHeight(240)
+            self._report_list_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+            self._report_left_layout.setStretch(1, 0)
+            self._report_left_layout.setStretch(self._report_left_layout.count() - 1, 1)
         self.save_panel.setVisible(bool(self.current_id))
 
     def _update_report_actions(self):

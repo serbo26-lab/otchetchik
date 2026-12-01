@@ -11,7 +11,7 @@ from math import isfinite
 from typing import Any
 
 from . import db
-from .utils import record_id
+from .utils import management_period, record_id
 
 CENT = Decimal("0.01")
 
@@ -35,6 +35,7 @@ ACTION_TEXT = {
     "skip_protected_report": "Размещенный или архивный отчет — пропуск",
     "skip_ambiguous": "Неоднозначная строка — пропуск",
     "skip_area": "Площадь не указана — пропуск",
+    "skip_period": "Нет допустимого периода управления в отчетном году — пропуск",
 }
 
 class OutdatedPreview(ValueError):
@@ -205,6 +206,11 @@ def _preview_rows(conn, inputs, work, table, houses):
         existing = matches[0] if len(matches) == 1 else None
         action = _choose_action(inputs, reports, report_id, matches, existing)
         action = _check_area_action(inputs["mode"], area, action)
+        period = None
+        if action == "create":
+            period = management_period(inputs["year"], h["management_start"], h["management_end"])
+            if period is None:
+                action = "skip_period"
         rows.append({
             "house_id": hid, "address": str(h["address"] or ""), "area": str(area),
             "house_state": _fingerprint(h),
@@ -214,7 +220,8 @@ def _preview_rows(conn, inputs, work, table, houses):
             "report_ids": [int(r["id"]) for r in reports],
             "report_state": [_fingerprint(r) for r in reports],
             "action": action,
-            "opening_state": db.report_opening_state(conn, hid, inputs["year"]) if action == "create" else None,
+            "new_period": period,
+            "opening_state": db.report_opening_state(conn, hid, inputs["year"], period[0]) if period is not None else None,
             "unit": "", "price": 0.0, "quantity": 0.0, "cost": 0.0,
         })
     return rows
@@ -396,7 +403,8 @@ def apply_plan(conn, preview: dict[str, Any]) -> dict[str, Any]:
                 continue
             rid = row["report_id"]
             if action == "create":
-                rid = db.create_report_in_conn(conn, cid, row["house_id"], year)
+                start, end, show_period = row["new_period"]
+                rid = db.create_report_in_conn(conn, cid, row["house_id"], year, start, end, show_period)
             _write_section_row(conn, table, row, rid, wid, work_name)
             # Editing a checked report invalidates the previous check.
             conn.execute(

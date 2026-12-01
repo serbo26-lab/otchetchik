@@ -147,6 +147,7 @@ class MainWindow(QMainWindow):
         self.context_timer = QTimer(self)
         self.context_timer.timeout.connect(self.refresh_context)
         self.context_timer.start(1500)
+        self.mass_tab.contextChanged.connect(self._refresh_mass_context)
         self.refresh_context()
         self._layout_compact = None
         self._layout_timer = QTimer(self)
@@ -346,6 +347,10 @@ class MainWindow(QMainWindow):
             elif (self._can_autosave_tab(current)
                   and self.page_header.save_status.property("state") == "pending"):
                 self.set_save_status("saved")
+
+    def _refresh_mass_context(self):
+        if self.tabs.currentWidget() is self.mass_tab:
+            self.refresh_context()
 
     def refresh_context(self):
         """Show only the active page's selection and its meaningful next step."""
