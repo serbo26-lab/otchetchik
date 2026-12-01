@@ -540,9 +540,10 @@ def export_pdf(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
     styles = getSampleStyleSheet()
     normal = ParagraphStyle("NormalRU", parent=styles["Normal"], fontName=font_name, fontSize=8.5, leading=10, alignment=TA_LEFT)
     title = ParagraphStyle("TitleRU", parent=normal, fontName=font_name, fontSize=12, leading=14, alignment=TA_CENTER, spaceAfter=4)
-    section = ParagraphStyle("SectionRU", parent=normal, fontName=font_name, fontSize=9, leading=11, spaceBefore=6, spaceAfter=4, keepWithNext=True)
+    section = ParagraphStyle("SectionRU", parent=normal, fontName=font_name, fontSize=9, leading=11, spaceBefore=6, spaceAfter=4)
+    standalone_section = ParagraphStyle("StandaloneSectionRU", parent=section, keepWithNext=True)
     header = ParagraphStyle("HeaderRU", parent=normal, fontSize=8, leading=9.5,
-                            splitLongWords=False, embeddedHyphenation=1)
+                            splitLongWords=True, embeddedHyphenation=1)
 
     elems = []
     def paragraph(txt, st=normal):
@@ -559,7 +560,9 @@ def export_pdf(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
         widths = _fit_pdf_columns(col_widths, available)
         header_rows, spans = _header_layout(headers)
         spans += _total_span(headers, data, len(header_rows))
-        cells = [[paragraph(x, header) for x in row] for row in header_rows]
+        cells = [[paragraph(str(x).replace("информационно-телекоммуникационной",
+                                          "информационно-\nтелекоммуникационной"), header)
+                  for x in row] for row in header_rows]
         cells += [[paragraph(x) for x in row] for row in data]
         table = Table(cells, colWidths=widths, repeatRows=len(header_rows), splitInRow=1)
         table.setStyle(TableStyle([
@@ -574,7 +577,9 @@ def export_pdf(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
         # Reserve room for the section introduction, repeated headers and at
         # least the first data row. Long tables remain splittable across pages.
         table.wrap(available, doc.height)
-        required = sum(table._rowHeights[:len(header_rows) + 1])
+        required = sum(table._rowHeights[:len(header_rows)])
+        # Reserve the start of a long first row, not a whole page for it.
+        required += min(table._rowHeights[len(header_rows)], 36)
         required += sum(p.wrap(available, doc.height)[1] + p.getSpaceBefore() + p.getSpaceAfter()
                         for p in intro)
         elems.append(CondPageBreak(min(required, doc.height - 12)))
@@ -593,7 +598,7 @@ def export_pdf(report_id: int, *, bundle: dict[str, Any] | None = None) -> Path:
     ]
     add_table(REPAIR_HEADERS, _repair_rows(bundle), [10*mm, 48*mm, 34*mm, 24*mm, 28*mm, 42*mm], repair_intro)
 
-    elems.extend([paragraph(MANAGEMENT_HEADING, section), paragraph(f"{money(_management_cost(bundle))} руб.")])
+    elems.extend([paragraph(MANAGEMENT_HEADING, standalone_section), paragraph(f"{money(_management_cost(bundle))} руб.")])
 
     add_table(CLAIMS_HEADERS, [_claims_row(bundle)], [12*mm, 50*mm, 74*mm, 50*mm],
               [paragraph(CLAIMS_HEADING, section)])

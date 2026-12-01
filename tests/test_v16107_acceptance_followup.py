@@ -133,6 +133,9 @@ class AcceptanceFollowupTests(unittest.TestCase):
             reader = PdfReader(str(exporters.export_pdf(rid, bundle=bundle)))
             pages = [" ".join((p.extract_text() or "").split()) for p in reader.pages]
             joined = " ".join(pages)
+            self.assertIn("1. За отчетный период", pages[0], count)
+            self.assertIn("Synthetic row 000", pages[0], count)
+            self.assertIn("информационно- телекоммуникационной", joined)
             self.assertIn("Единица измерения работы (услуги)", joined)
             self.assertIn("Цена (стоимость) единицы работы (услуги), руб.", joined)
             self.assertIn(f"Synthetic row {count-1:03d}", joined)
