@@ -63,6 +63,13 @@ APP_TITLE = "Отчетность УК по приказу № 728/пр"
 NEXT_REPORTS_TEXT = "Далее: отчеты →"
 
 
+class WorkspaceScrollArea(QScrollArea):
+    """Leave a small visible gutter when scrolling a control into view."""
+
+    def ensureWidgetVisible(self, child, xmargin=50, ymargin=50):
+        super().ensureWidgetVisible(child, max(12, xmargin), max(12, ymargin))
+
+
 class MainWindow(QMainWindow):
     """Navigation shell; pages retain their own data, calculations and exports."""
 
@@ -97,7 +104,7 @@ class MainWindow(QMainWindow):
         self.tabs = QStackedWidget()
         self.tabs.setMinimumSize(0, 0)
         workspace_layout.addWidget(self.tabs, 1)
-        self.workspace_scroll = QScrollArea(self)
+        self.workspace_scroll = WorkspaceScrollArea(self)
         self.workspace_scroll.setObjectName("WorkspaceScroll")
         self.workspace_scroll.setWidgetResizable(True)
         self.workspace_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -140,6 +147,7 @@ class MainWindow(QMainWindow):
         self.context_timer = QTimer(self)
         self.context_timer.timeout.connect(self.refresh_context)
         self.context_timer.start(1500)
+        self.mass_tab.contextChanged.connect(self._refresh_mass_context)
         self.refresh_context()
         self._layout_compact = None
         self._layout_timer = QTimer(self)
@@ -171,6 +179,7 @@ class MainWindow(QMainWindow):
             if splitter.orientation() != target:
                 splitter.setOrientation(target)
                 splitter.setSizes([230, 720] if compact else [325, 1050])
+        self.reports_tab.set_compact_layout(compact)
         self.mass_tab.set_compact_layout(compact)
         self.page_header.set_compact_layout(compact)
         self.tabs.updateGeometry()
@@ -310,6 +319,10 @@ class MainWindow(QMainWindow):
             self.set_save_status("error", "Локально: ошибка загрузки")
             self.statusBar().showMessage(f"Не удалось обновить вкладку: {exc}", 8000)
         self.refresh_context()
+        # The outer scroll area is shared by every page. Never inherit a
+        # different page\'s offset when changing sections.
+        self.workspace_scroll.verticalScrollBar().setValue(0)
+        self.workspace_scroll.horizontalScrollBar().setValue(0)
         if (isinstance(current, ReportsTab) and current.current_id
                 and not current._dirty_report
                 and self.page_header.save_status.property("state") != "error"):
@@ -334,6 +347,10 @@ class MainWindow(QMainWindow):
             elif (self._can_autosave_tab(current)
                   and self.page_header.save_status.property("state") == "pending"):
                 self.set_save_status("saved")
+
+    def _refresh_mass_context(self):
+        if self.tabs.currentWidget() is self.mass_tab:
+            self.refresh_context()
 
     def refresh_context(self):
         """Show only the active page's selection and its meaningful next step."""

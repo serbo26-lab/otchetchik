@@ -133,6 +133,21 @@ def full_year_period(year: int) -> tuple[str, str]:
     return f"{year}-01-01", f"{year}-12-31"
 
 
+def management_period(year: int, management_start=None, management_end=None):
+    """Intersect the known management dates with the requested reporting year.
+
+    Empty bounds are unknown; invalid or nonintersecting bounds require review.
+    """
+    year_start, year_end = full_year_period(year)
+    first, last = iso_date(management_start), iso_date(management_end)
+    if (management_start and not first) or (management_end and not last):
+        return None
+    start, end = max(year_start, first or year_start), min(year_end, last or year_end)
+    if start > end:
+        return None
+    return start, end, (start, end) != (year_start, year_end)
+
+
 def is_full_year(year: int, start: str | None, end: str | None) -> bool:
     a, b = full_year_period(year)
     return iso_date(start) == a and iso_date(end) == b

@@ -17,7 +17,7 @@ from . import db
 from .db import connect
 from .exporters import export_docx, export_pdf, export_xlsx
 from .paths import make_backup
-from .utils import finite_total, full_year_period, iso_date, money, record_id, to_float
+from .utils import finite_total, full_year_period, iso_date, management_period, money, record_id, to_float
 from .ui_shell import ActionFlowLayout
 from .report_storage import sync_report_rows
 from .template_storage import read_template_snapshot, template_item_cost
@@ -125,7 +125,8 @@ class AddFromReferenceDialog(QDialog):
 
 
 class CreateReportDialog(QDialog):
-    def __init__(self, default_year: int, parent=None, *, context=""):
+    def __init__(self, default_year: int, parent=None, *, context="",
+                 management_start="", management_end=""):
         super().__init__(parent)
         self.setWindowTitle("Создать отчет")
         layout = QVBoxLayout(self)
@@ -133,7 +134,9 @@ class CreateReportDialog(QDialog):
             layout.addWidget(selectable_label(context))
         form = QFormLayout()
         self.year = SafeSpinBox(); self.year.setRange(2000, 2100); self.year.setValue(int(default_year or 2026))
-        self.year.valueChanged.connect(self.fill_full_year)
+        self._management_start = management_start
+        self._management_end = management_end
+        self.year.valueChanged.connect(self.fill_management_period)
         self.period_start = QLineEdit(); self.period_end = QLineEdit()
         self.period_start.setPlaceholderText(DATE_FORMAT_HINT)
         self.period_end.setPlaceholderText(DATE_FORMAT_HINT)
@@ -158,7 +161,7 @@ class CreateReportDialog(QDialog):
         layout.addLayout(buttons)
         self.period_start.textChanged.connect(self._update_period_state)
         self.period_end.textChanged.connect(self._update_period_state)
-        self.fill_full_year()
+        self.fill_management_period()
 
     def _period_problem(self):
         year = str(self.year.value())
@@ -187,11 +190,31 @@ class CreateReportDialog(QDialog):
             return
         super().accept()
 
+    def fill_management_period(self) -> None:
+        period = management_period(int(self.year.value()), self._management_start, self._management_end)
+        if period is None:
+            # Do not silently suggest a full year outside the known dates.
+            self.period_start.clear()
+            self.period_end.clear()
+            self.show_period.setChecked(False)
+            self._update_period_state()
+            self.period_hint.setText(
+                "Указанный в карточке дома период управления не пересекается "
+                "с отчетным годом или содержит некорректные даты. Укажите даты вручную после проверки."
+            )
+            return
+        start, end, show_period = period
+        self.period_start.setText(start)
+        self.period_end.setText(end)
+        self.show_period.setChecked(show_period)
+        self._update_period_state()
+
     def fill_full_year(self) -> None:
         start, end = full_year_period(int(self.year.value()))
         self.period_start.setText(start)
         self.period_end.setText(end)
         self.show_period.setChecked(False)
+        self._update_period_state()
 
     def values(self) -> tuple[int, str, str, bool]:
         year = int(self.year.value())
@@ -224,6 +247,7 @@ class ReportsTab(BaseTab):
         self.house_filter = ClickComboBox(); self.house_filter.currentIndexChanged.connect(self._on_report_filter_changed)
         self.year_filter = SafeSpinBox(); self.year_filter.setRange(2000, 2100); self.year_filter.setValue(2026); self.year_filter.valueChanged.connect(self._on_report_filter_changed)
         context_card = ContentCard("1. Выберите УО, дом и отчетный год")
+        self._report_context_card = context_card
         choices = QFormLayout()
         choices.addRow(selectable_label("УО"), self.company_filter)
         choices.addRow(selectable_label("Дом"), self.house_filter)
@@ -232,20 +256,26 @@ class ReportsTab(BaseTab):
         left_l.addWidget(context_card)
         reports_card = ContentCard("2. Выберите или создайте отчет",
                                    "Для одного дома могут существовать отчеты за разные периоды.")
+        self._report_list_card = reports_card
+        self._report_left_layout = left_l
+        reports_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self.list = QListWidget()
+        self.list.setMaximumHeight(240)
         self.list.currentItemChanged.connect(self._load_current)
-        reports_card.add_widget(self.list, 1)
         self.create_report_btn = QPushButton("Создать отчет за выбранный год")
         self.create_report_btn.clicked.connect(self.create_report)
         reports_card.add_widget(action_panel(CREATE_TITLE, self.create_report_btn,
                                              primary=self.create_report_btn))
-        left_l.addWidget(reports_card, 1)
+        reports_card.add_widget(self.list, 1)
+        left_l.addWidget(reports_card)
         self.delete_report_btn = QPushButton("Удалить выбранный отчет")
         self.delete_report_btn.clicked.connect(self.delete_report)
         left_l.addWidget(action_panel("Удаление отчета", self.delete_report_btn, purpose="danger"))
+        left_l.addStretch(1)
         splitter.addWidget(left)
 
         right = QWidget(); right_l = QVBoxLayout(right)
+        self._report_right_layout = right_l
         self.report_workflow_caption = selectable_label(
             "3. Заполнение разделов → 4. Проверка отчета → 5. Выгрузка документов"
         )
@@ -284,12 +314,36 @@ class ReportsTab(BaseTab):
         self.save_button.clicked.connect(self.save_manually)
         self.save_panel = action_panel("Сохранение выбранного отчета", self.save_button,
                                        primary=self.save_button)
-        right_l.addWidget(self.save_panel)
+        context_card.add_widget(self.save_panel)
+        self._report_compact = False
         splitter.addWidget(right)
         splitter.setSizes([300, 1000])
         self._connect_autosave_signals()
         self.reload_filters()
         self._update_report_actions()
+
+    def set_compact_layout(self, compact: bool):
+        if self._report_compact == compact:
+            return
+        self._report_compact = compact
+        # Preserve the original stacked editor's sizing and nested scroll
+        # behavior on small windows. In the side-by-side layout, expose the
+        # save action above the selector and keep the list short.
+        if compact:
+            self._report_context_card.body.removeWidget(self.save_panel)
+            self._report_right_layout.addWidget(self.save_panel)
+            self.list.setMaximumHeight(16777215)
+            self._report_list_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+            self._report_left_layout.setStretch(1, 1)
+            self._report_left_layout.setStretch(self._report_left_layout.count() - 1, 0)
+        else:
+            self._report_right_layout.removeWidget(self.save_panel)
+            self._report_context_card.add_widget(self.save_panel)
+            self.list.setMaximumHeight(240)
+            self._report_list_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+            self._report_left_layout.setStretch(1, 0)
+            self._report_left_layout.setStretch(self._report_left_layout.count() - 1, 1)
+        self.save_panel.setVisible(bool(self.current_id))
 
     def _update_report_actions(self):
         has_report = bool(self.current_id)
@@ -683,7 +737,7 @@ class ReportsTab(BaseTab):
 
     def _build_finance_tab(self):
         w = QWidget(); layout = QVBoxLayout(w)
-        layout.addWidget(selectable_label("Раздел 4 и 5. Если строка 'Наниматели' пустая, она не выводится в официальном отчете."))
+        layout.addWidget(selectable_label("Разделы 4 и 5. В официальной форме всегда выводятся обе строки плательщиков: собственники и наниматели, в том числе при нулевых показателях."))
         claims = QGroupBox("4. Претензионно-исковая работа")
         form = QFormLayout(claims)
         self.claim_pret = QLineEdit(); self.claim_lawsuits = QLineEdit(); self.claim_amount = QLineEdit()
@@ -939,6 +993,12 @@ class ReportsTab(BaseTab):
             self._fill_template_combo(self.management_template_combo, SECTION_MANAGEMENT)
         self._update_template_actions()
 
+    @staticmethod
+    def _report_list_text(report, address):
+        start = report["period_start"] or "начало не указано"
+        end = report["period_end"] or "конец не указан"
+        return f"{address or 'Дом'} · {report['year']} · {start} — {end} · {report['status']}"
+
     def refresh(self):
         # Before rebuilding the report list, persist the report still on screen.
         if self._dirty_report and self.current_id and not self._loading_report:
@@ -960,11 +1020,7 @@ class ReportsTab(BaseTab):
             self.list.clear()
             select_row = -1
             for r in records:
-                start = r["period_start"] or "начало не указано"
-                end = r["period_end"] or "конец не указан"
-                item = QListWidgetItem(
-                    f"{r['address'] or 'Дом'} · {r['year']} · {start} — {end} · {r['status']}"
-                )
+                item = QListWidgetItem(self._report_list_text(r, r["address"]))
                 item.setToolTip(item.text())
                 item.setData(Qt.UserRole, r["id"])
                 self.list.addItem(item)
@@ -1004,9 +1060,12 @@ class ReportsTab(BaseTab):
             self.msg("У дома не выбрана управляющая организация.")
             return
         try:
+            management = db.row("SELECT management_start, management_end FROM houses WHERE id=?", (hid,))
             dlg = CreateReportDialog(
                 int(self.year_filter.value()), self,
                 context=f"УО: {self.company_filter.currentText()}\nДом: {self.house_filter.currentText()}",
+                management_start=management["management_start"] if management else "",
+                management_end=management["management_end"] if management else "",
             )
         except (ValueError, OSError, sqlite3.Error) as exc:
             QMessageBox.warning(self, CREATE_REPORT_ERROR_TITLE, str(exc))
@@ -1759,6 +1818,18 @@ class ReportsTab(BaseTab):
                 self.year_filter.setValue(self.year.value())
             finally:
                 self.year_filter.blockSignals(blocked)
+        if not refresh_after and not follow_year:
+            # Update only the committed row, without rebuilding the list or
+            # switching away from the editor during a timer-driven save.
+            if self._current_report_filters() == self._last_report_filters:
+                snapshot = self._loaded_report_snapshot["report"]
+                for index in range(self.list.count()):
+                    entry = self.list.item(index)
+                    if entry.data(Qt.UserRole) == rid:
+                        title = self._report_list_text(snapshot, self.house_filter.currentText())
+                        entry.setText(title)
+                        entry.setToolTip(title)
+                        break
         if refresh_after or follow_year:
             try:
                 self.refresh()

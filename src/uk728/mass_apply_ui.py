@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 from contextlib import closing
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QCheckBox, QFormLayout, QGridLayout, QLineEdit, QListWidget,
@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from . import db
 from .db import connect
 from .paths import make_backup
-from .utils import money
+from .utils import format_date, money
 from .mass_apply_logic import (
     ACTION_TEXT as MASS_ACTION_TEXT, OutdatedPreview as MassOutdatedPreview,
     build_plan as build_mass_plan, apply_plan as apply_mass_plan, validate_inputs,
@@ -54,6 +54,8 @@ class MassPreviewTable(CopyPasteTable):
 
 class MassApplyTab(BaseTab):
     """Guided bulk entry: sources, calculation, targets, review, confirmation."""
+
+    contextChanged = Signal()
 
     PREVIEW_COLUMNS = [
         "Дом", "Площадь, м²", "Раздел / работа", "Отчет", COST_LABEL,
@@ -355,6 +357,7 @@ class MassApplyTab(BaseTab):
         self.table.setRowCount(0)
         self.summary.clear()
         self._update_preview_action()
+        self.contextChanged.emit()
 
     def _update_preview_action(self):
         try:
@@ -459,10 +462,14 @@ class MassApplyTab(BaseTab):
         action_text = MASS_ACTION_TEXT[row["action"]]
         if skipped:
             action_text = "Пропуск: " + action_text
+        period = row["new_period"]
+        report_label = str(row["report_id"]) if row["report_id"] else "Нет отчета"
+        if period is not None:
+            report_label = f"Новый: {format_date(period[0])} — {format_date(period[1])}"
         values = [
             row["address"], money(row["area"]),
             f'{plan["section"]} · {plan["work_name"]}',
-            str(row["report_id"]) if row["report_id"] else "Нет отчета",
+            report_label,
             money(row["cost"]) if not skipped else "—",
             money(row["price"]) if not skipped else "—",
             money(row["quantity"]) if not skipped else "—",
@@ -483,6 +490,8 @@ class MassApplyTab(BaseTab):
             f'Создать отчетов: {summary["create_reports"]}\n'
             f'Сумма добавляемых и обновляемых строк: {money(summary["cost"])}'
         )
+        if summary["create_reports"]:
+            message += "\n\nНовые отчеты создаются за период управления в пределах выбранного года. Проверьте даты в предпросмотре. Ставки и число месяцев не пересчитываются автоматически."
         if plan["inputs"]["override_manual"]:
             message += "\n\nВНИМАНИЕ: разрешена перезапись вручную измененных строк."
         return message
