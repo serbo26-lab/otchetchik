@@ -171,6 +171,7 @@ class MainWindow(QMainWindow):
             if splitter.orientation() != target:
                 splitter.setOrientation(target)
                 splitter.setSizes([230, 720] if compact else [325, 1050])
+        self.reports_tab.set_compact_layout(compact)
         self.mass_tab.set_compact_layout(compact)
         self.page_header.set_compact_layout(compact)
         self.tabs.updateGeometry()
